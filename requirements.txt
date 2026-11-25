@@ -1,0 +1,11 @@
+# Core simulation and numerical processing
+numpy>=1.26.0
+pandas>=2.1.0
+scipy>=1.11.0
+
+# Testing and verification
+pytest>=8.0.0
+pytest-cov>=4.1.0
+
+# Embedded / Host verification (optional if supported)
+# platformio>=6.1.15

@@ -1,0 +1,97 @@
+#pragma once
+
+#include <stdint.h>
+
+/**
+ * @file config.h
+ * @brief System hardware pin definitions, sensor register constants, and pipeline parameters.
+ * 
+ * Wearable Posture Tracker - Phase 1: IMU Acquisition & Calibration
+ */
+
+// ==============================================================================
+// 1. I2C & PIN ASSIGNMENTS (Configurable for ESP32 DevKit)
+// ==============================================================================
+#ifndef CONFIG_I2C_SDA_PIN
+#define CONFIG_I2C_SDA_PIN 21
+#endif
+
+#ifndef CONFIG_I2C_SCL_PIN
+#define CONFIG_I2C_SCL_PIN 22
+#endif
+
+#ifndef CONFIG_I2C_FREQ_HZ
+#define CONFIG_I2C_FREQ_HZ 400000  // Fast-mode I2C: 400 kHz
+#endif
+
+#ifndef CONFIG_I2C_TIMEOUT_MS
+#define CONFIG_I2C_TIMEOUT_MS 50   // I2C bus transaction timeout in milliseconds
+#endif
+
+// ==============================================================================
+// 2. MPU6050 I2C ADDRESSES & REGISTER MAP
+// ==============================================================================
+#define MPU6050_I2C_ADDR_PRIMARY   0x68  // AD0 pin tied to GND
+#define MPU6050_I2C_ADDR_SECONDARY 0x69  // AD0 pin tied to VCC
+
+#define MPU6050_REG_SMPLRT_DIV     0x19  // Sample rate divider
+#define MPU6050_REG_CONFIG         0x1A  // DLPF configuration
+#define MPU6050_REG_GYRO_CONFIG    0x1B  // Gyroscope configuration
+#define MPU6050_REG_ACCEL_CONFIG   0x1C  // Accelerometer configuration
+#define MPU6050_REG_FIFO_EN        0x23  // FIFO enable
+#define MPU6050_REG_INT_PIN_CFG    0x37  // Interrupt pin / bypass configuration
+#define MPU6050_REG_INT_ENABLE     0x38  // Interrupt enable
+#define MPU6050_REG_INT_STATUS     0x3A  // Interrupt status
+#define MPU6050_REG_ACCEL_XOUT_H   0x3B  // Accelerometer X high byte (start of burst read)
+#define MPU6050_REG_TEMP_OUT_H     0x41  // Temperature high byte
+#define MPU6050_REG_GYRO_XOUT_H    0x43  // Gyroscope X high byte
+#define MPU6050_REG_PWR_MGMT_1     0x6B  // Power management 1 (Sleep/Clock source)
+#define MPU6050_REG_PWR_MGMT_2     0x6C  // Power management 2
+#define MPU6050_REG_WHO_AM_I       0x75  // Device identification register
+#define MPU6050_WHO_AM_I_VAL       0x68  // Expected identity for MPU6050 / MPU6000
+
+// Total burst read size: 6 accel bytes + 2 temp bytes + 6 gyro bytes = 14 bytes
+#define MPU6050_BURST_READ_LEN     14
+
+// ==============================================================================
+// 3. PHYSICAL CONSTANTS & CONVERSIONS
+// ==============================================================================
+#define GRAVITY_STANDARD_MPS2      9.80665f      // Standard gravitational acceleration in m/s^2
+#define DEG_TO_RAD_FACTOR          0.0174532925f // pi / 180
+#define RAD_TO_DEG_FACTOR          57.295779513f // 180 / pi
+
+// MPU6050 Temperature Formula: Temp_degC = (raw_temp / 340.0) + 36.53
+#define MPU6050_TEMP_SENSITIVITY   340.0f
+#define MPU6050_TEMP_OFFSET_DEG_C  36.53f
+
+// ==============================================================================
+// 4. SAMPLING PIPELINE CONFIGURATION
+// ==============================================================================
+#ifndef TARGET_SAMPLING_RATE_HZ
+#define TARGET_SAMPLING_RATE_HZ    50    // Target loop frequency: 50 Hz
+#endif
+
+#define SAMPLING_PERIOD_MS         (1000 / TARGET_SAMPLING_RATE_HZ) // 20 ms interval
+
+// Consecutive failure threshold before reporting sensor disconnection
+#define SENSOR_DISCONNECT_FAIL_LIMIT 5
+
+// ==============================================================================
+// 5. CALIBRATION CONSTANTS
+// ==============================================================================
+#ifndef CALIBRATION_SAMPLE_COUNT
+#define CALIBRATION_SAMPLE_COUNT   200   // Number of samples collected during stationary calibration
+#endif
+
+#ifndef CALIBRATION_INTERVAL_MS
+#define CALIBRATION_INTERVAL_MS    10    // 10 ms interval -> 2.0s duration total
+#endif
+
+// Motion rejection thresholds (Stationary verification)
+// Variance in acceleration (m/s^2)^2 during calibration window.
+// If user or sensor is moving, variance spikes well above 0.25 (m/s^2)^2 (std dev > ~0.5 m/s^2)
+#define CALIB_MAX_ACCEL_VAR_MPS4   0.35f 
+
+// Variance in angular velocity (deg/s)^2 during calibration window.
+// If moving, variance exceeds 4.0 (deg/s)^2 (std dev > 2.0 deg/s)
+#define CALIB_MAX_GYRO_VAR_DEG2S2  4.0f
