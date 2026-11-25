@@ -65,8 +65,14 @@
 #define MPU6050_TEMP_OFFSET_DEG_C  36.53f
 
 // ==============================================================================
-// 4. SAMPLING PIPELINE CONFIGURATION
+// 4. SAMPLING PIPELINE CONFIGURATION & SAMPLE RATE DIVIDER
 // ==============================================================================
+// When MPU6050 DLPF is enabled (DLPF_CFG = 1..6), the internal Gyroscope Output Rate is 1000 Hz (1 kHz).
+// Formula: Sample Rate = Gyroscope Output Rate / (1 + SMPLRT_DIV)
+// To achieve 50 Hz internal sampling: 1000 / (1 + 19) = 50 Hz.
+#define MPU6050_DLPF_INTERNAL_SAMPLE_RATE_HZ 1000
+#define MPU6050_DEFAULT_SMPLRT_DIV           19
+
 #ifndef TARGET_SAMPLING_RATE_HZ
 #define TARGET_SAMPLING_RATE_HZ    50    // Target loop frequency: 50 Hz
 #endif

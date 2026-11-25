@@ -15,7 +15,8 @@ ImuStatus ImuDriver::init(int sda_pin,
                          uint32_t i2c_freq,
                          AccelRange accel_range,
                          GyroRange gyro_range,
-                         DlpfFilter dlpf) {
+                         DlpfFilter dlpf,
+                         uint8_t smplrt_div) {
     _accel_range = accel_range;
     _gyro_range = gyro_range;
     _consecutive_errors = 0;
@@ -67,8 +68,18 @@ ImuStatus ImuDriver::init(int sda_pin,
         return ImuStatus::ERR_INVALID_CONFIGURATION;
     }
 
-    // 9. Configure Sample Rate Divider (e.g., 1kHz / (1 + 19) = 50 Hz internal sample rate)
-    if (setSampleRateDivider(19) != ImuStatus::OK) {
+    // 9. Configure Sample Rate Divider (Register 0x19: 1000 / (1 + SMPLRT_DIV) = 50 Hz with SMPLRT_DIV=19)
+    if (setSampleRateDivider(smplrt_div) != ImuStatus::OK) {
+        return ImuStatus::ERR_INVALID_CONFIGURATION;
+    }
+
+    // 10. Explicit Register Readback Verification
+    uint8_t rb_smplrt = 0xFF;
+    uint8_t rb_dlpf = 0xFF;
+    if (readbackConfiguration(rb_smplrt, rb_dlpf) != ImuStatus::OK) {
+        return ImuStatus::ERR_INVALID_CONFIGURATION;
+    }
+    if (rb_smplrt != smplrt_div || rb_dlpf != static_cast<uint8_t>(dlpf)) {
         return ImuStatus::ERR_INVALID_CONFIGURATION;
     }
 
@@ -190,6 +201,18 @@ ImuStatus ImuDriver::setDLPF(DlpfFilter dlpf) {
 
 ImuStatus ImuDriver::setSampleRateDivider(uint8_t divider) {
     return writeRegister(MPU6050_REG_SMPLRT_DIV, divider);
+}
+
+ImuStatus ImuDriver::readbackConfiguration(uint8_t& smplrt_div, uint8_t& dlpf_cfg) {
+    ImuStatus status = readRegisters(MPU6050_REG_SMPLRT_DIV, &smplrt_div, 1);
+    if (status != ImuStatus::OK) {
+        return status;
+    }
+    status = readRegisters(MPU6050_REG_CONFIG, &dlpf_cfg, 1);
+    if (status != ImuStatus::OK) {
+        return status;
+    }
+    return ImuStatus::OK;
 }
 
 ImuStatus ImuDriver::writeRegister(uint8_t reg, uint8_t value) {

@@ -45,7 +45,8 @@ void setup() {
         CONFIG_I2C_FREQ_HZ,
         AccelRange::RANGE_4G,
         GyroRange::RANGE_500_DPS,
-        DlpfFilter::DLPF_44HZ
+        DlpfFilter::DLPF_44HZ,
+        MPU6050_DEFAULT_SMPLRT_DIV
     );
 
     if (init_status != ImuStatus::OK) {
@@ -57,7 +58,11 @@ void setup() {
         Serial.printf("[INIT] MPU6050 detected at address 0x%02X. Device identity verified.\n", imu.getI2CAddress());
         Serial.println(F("[INIT] Accelerometer Range: +/-4g (8192 LSB/g)"));
         Serial.println(F("[INIT] Gyroscope Range: +/-500 deg/s (65.5 LSB/(deg/s))"));
-        Serial.println(F("[INIT] DLPF Filter: 44 Hz"));
+        Serial.println(F("[INIT] DLPF Filter: 44 Hz (DLPF_CFG = 3, Internal Gyro Rate = 1000 Hz)"));
+        Serial.printf("[INIT] SMPLRT_DIV: %d -> Configured Sample Rate: %d Hz (1000 / (1 + %d))\n",
+                      MPU6050_DEFAULT_SMPLRT_DIV,
+                      MPU6050_DLPF_INTERNAL_SAMPLE_RATE_HZ / (1 + MPU6050_DEFAULT_SMPLRT_DIV),
+                      MPU6050_DEFAULT_SMPLRT_DIV);
 
         // 2. Perform Startup Calibration
         Serial.println(F("[CALIB] Starting stationary calibration..."));

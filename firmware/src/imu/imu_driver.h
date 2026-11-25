@@ -22,6 +22,7 @@ public:
      * @param accel_range Full scale accelerometer range
      * @param gyro_range Full scale gyroscope range
      * @param dlpf Digital low pass filter selection
+     * @param smplrt_div Sample rate divider (default 19 for 50 Hz with DLPF)
      * @return ImuStatus OK if successful, error code otherwise.
      */
     ImuStatus init(int sda_pin = CONFIG_I2C_SDA_PIN,
@@ -29,7 +30,16 @@ public:
                    uint32_t i2c_freq = CONFIG_I2C_FREQ_HZ,
                    AccelRange accel_range = AccelRange::RANGE_4G,
                    GyroRange gyro_range = GyroRange::RANGE_500_DPS,
-                   DlpfFilter dlpf = DlpfFilter::DLPF_44HZ);
+                   DlpfFilter dlpf = DlpfFilter::DLPF_44HZ,
+                   uint8_t smplrt_div = MPU6050_DEFAULT_SMPLRT_DIV);
+
+    /**
+     * @brief Read back and verify configuration registers (SMPLRT_DIV, CONFIG/DLPF).
+     * @param[out] smplrt_div Register 0x19 readback
+     * @param[out] dlpf_cfg Register 0x1A readback
+     * @return ImuStatus OK if read succeeded, error code otherwise.
+     */
+    ImuStatus readbackConfiguration(uint8_t& smplrt_div, uint8_t& dlpf_cfg);
 
     /**
      * @brief Perform synchronous burst read of 14 registers (Accel, Temp, Gyro).
