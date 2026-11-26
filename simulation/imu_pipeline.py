@@ -6,8 +6,9 @@ host-side verification, unit testing, and simulation replay.
 
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict, Any
 import math
+import struct
 import numpy as np
 
 # Physical constants matching firmware config.h
@@ -316,3 +317,396 @@ class ImuDataPipeline:
         self.is_connected = True
         self.valid_samples += 1
         return True, "OK"
+
+
+# ==============================================================================
+# DAY 5: ORIENTATION ESTIMATION, POSTURE CLASSIFICATION & BLE CODEC
+# ==============================================================================
+
+class MountingOrientation(Enum):
+    UPRIGHT_BACK = 0  # +Y up, +Z back, +X right
+    FLAT_BENCH = 1    # +Z up against gravity, +Y forward, +X right
+
+
+class PostureState(Enum):
+    NEUTRAL = 0
+    FORWARD_SLOUCH = 1
+    LEFT_LEAN = 2
+    RIGHT_LEAN = 3
+    UNKNOWN = 4
+
+
+@dataclass
+class OrientationAngles:
+    pitch_deg: float
+    roll_deg: float
+    timestamp_ms: int
+    valid: bool
+
+
+@dataclass
+class PostureConfig:
+    slouch_enter_deg: float = 15.0
+    slouch_exit_deg: float = 10.0
+    lean_enter_deg: float = 12.0
+    lean_exit_deg: float = 8.0
+    dwell_time_ms: int = 1500
+
+
+@dataclass
+class PostureReading:
+    state: PostureState
+    pitch_deg: float
+    roll_deg: float
+    timestamp_ms: int
+    dwell_time_ms: int
+    valid: bool
+
+
+class OrientationEstimator:
+    """Complementary filter orientation estimator fusing accelerometer & gyroscope."""
+
+    def __init__(self,
+                 alpha: float = 0.96,
+                 orientation: MountingOrientation = MountingOrientation.UPRIGHT_BACK,
+                 max_dt_sec: float = 0.50):
+        self.alpha = float(np.clip(alpha, 0.80, 0.999))
+        self.orientation = orientation
+        self.max_dt_sec = max_dt_sec
+
+        self.pitch_deg: float = 0.0
+        self.roll_deg: float = 0.0
+        self.last_timestamp_ms: Optional[int] = None
+        self.initialized: bool = False
+        self.last_valid: bool = False
+
+    def reset(self) -> None:
+        self.pitch_deg = 0.0
+        self.roll_deg = 0.0
+        self.last_timestamp_ms = None
+        self.initialized = False
+        self.last_valid = False
+
+    def compute_accel_angles(self, ax: float, ay: float, az: float) -> Tuple[float, float]:
+        if self.orientation == MountingOrientation.UPRIGHT_BACK:
+            # Upright back mounting: +Y cranial, +Z posterior, +X right
+            pitch = math.atan2(az, ay) * (180.0 / math.pi)
+            norm_yz = math.sqrt(ay * ay + az * az)
+            roll = math.atan2(ax, norm_yz) * (180.0 / math.pi)
+            return pitch, roll
+        else:
+            # Flat bench mounting: +Z up against gravity, +Y forward, +X right
+            pitch = math.atan2(-ay, az) * (180.0 / math.pi)
+            roll = math.atan2(ax, az) * (180.0 / math.pi)
+            return pitch, roll
+
+    def update(self, sample: ImuCalibratedSample) -> OrientationAngles:
+        if not sample.valid or not np.all(np.isfinite([
+            sample.ax_mps2, sample.ay_mps2, sample.az_mps2,
+            sample.gx_deg_s, sample.gy_deg_s, sample.gz_deg_s
+        ])):
+            self.last_valid = False
+            return OrientationAngles(
+                pitch_deg=self.pitch_deg,
+                roll_deg=self.roll_deg,
+                timestamp_ms=sample.timestamp_ms,
+                valid=False
+            )
+
+        accel_pitch, accel_roll = self.compute_accel_angles(
+            sample.ax_mps2, sample.ay_mps2, sample.az_mps2
+        )
+
+        if not self.initialized:
+            self.pitch_deg = accel_pitch
+            self.roll_deg = accel_roll
+            self.last_timestamp_ms = sample.timestamp_ms
+            self.initialized = True
+            self.last_valid = True
+            return OrientationAngles(self.pitch_deg, self.roll_deg, sample.timestamp_ms, True)
+
+        dt = 0.0
+        if self.last_timestamp_ms is not None and sample.timestamp_ms >= self.last_timestamp_ms:
+            dt = (sample.timestamp_ms - self.last_timestamp_ms) / 1000.0
+
+        if dt <= 0.0 or dt > self.max_dt_sec:
+            # Gap protection: re-seed filter
+            self.pitch_deg = accel_pitch
+            self.roll_deg = accel_roll
+            self.last_timestamp_ms = sample.timestamp_ms
+            self.last_valid = True
+            return OrientationAngles(self.pitch_deg, self.roll_deg, sample.timestamp_ms, True)
+
+        self.last_timestamp_ms = sample.timestamp_ms
+
+        if self.orientation == MountingOrientation.UPRIGHT_BACK:
+            gyro_pitch_rate = sample.gx_deg_s
+            gyro_roll_rate = sample.gz_deg_s
+        else:
+            gyro_pitch_rate = sample.gx_deg_s
+            gyro_roll_rate = sample.gy_deg_s
+
+        accel_norm_g = math.sqrt(
+            sample.ax_mps2**2 + sample.ay_mps2**2 + sample.az_mps2**2
+        ) / GRAVITY_STANDARD_MPS2
+
+        if accel_norm_g < 0.25 or accel_norm_g > 2.20:
+            # Dynamic movement / freefall: pure gyro integration
+            self.pitch_deg += gyro_pitch_rate * dt
+            self.roll_deg += gyro_roll_rate * dt
+        else:
+            self.pitch_deg = self.alpha * (self.pitch_deg + gyro_pitch_rate * dt) + (1.0 - self.alpha) * accel_pitch
+            self.roll_deg = self.alpha * (self.roll_deg + gyro_roll_rate * dt) + (1.0 - self.alpha) * accel_roll
+
+        if not math.isfinite(self.pitch_deg) or not math.isfinite(self.roll_deg):
+            self.pitch_deg = accel_pitch
+            self.roll_deg = accel_roll
+
+        self.pitch_deg = float(np.clip(self.pitch_deg, -90.0, 90.0))
+        self.roll_deg = float(np.clip(self.roll_deg, -180.0, 180.0))
+        self.last_valid = True
+
+        return OrientationAngles(self.pitch_deg, self.roll_deg, sample.timestamp_ms, True)
+
+
+class PostureClassifier:
+    """Hysteresis state machine with dwell-time filter for posture classification."""
+
+    def __init__(self, config: Optional[PostureConfig] = None):
+        self.config = config if config is not None else PostureConfig()
+        self.active_state = PostureState.UNKNOWN
+        self.candidate_state = PostureState.UNKNOWN
+        self.state_entry_time_ms: int = 0
+        self.candidate_start_time_ms: int = 0
+        self.last_timestamp_ms: int = 0
+        self.has_valid_orientation: bool = False
+
+    def reset(self) -> None:
+        self.active_state = PostureState.UNKNOWN
+        self.candidate_state = PostureState.UNKNOWN
+        self.state_entry_time_ms = 0
+        self.candidate_start_time_ms = 0
+        self.last_timestamp_ms = 0
+        self.has_valid_orientation = False
+
+    def getState(self) -> PostureState:
+        return self.active_state
+
+    def getCandidateState(self) -> PostureState:
+        return self.candidate_state
+
+    def evaluate_instantaneous_candidate(self, pitch_deg: float, roll_deg: float) -> PostureState:
+        if self.active_state == PostureState.FORWARD_SLOUCH:
+            if pitch_deg < self.config.slouch_exit_deg:
+                if roll_deg > self.config.lean_enter_deg:
+                    return PostureState.RIGHT_LEAN
+                if roll_deg < -self.config.lean_enter_deg:
+                    return PostureState.LEFT_LEAN
+                return PostureState.NEUTRAL
+            return PostureState.FORWARD_SLOUCH
+
+        elif self.active_state == PostureState.RIGHT_LEAN:
+            if roll_deg < self.config.lean_exit_deg:
+                if pitch_deg > self.config.slouch_enter_deg:
+                    return PostureState.FORWARD_SLOUCH
+                if roll_deg < -self.config.lean_enter_deg:
+                    return PostureState.LEFT_LEAN
+                return PostureState.NEUTRAL
+            return PostureState.RIGHT_LEAN
+
+        elif self.active_state == PostureState.LEFT_LEAN:
+            if roll_deg > -self.config.lean_exit_deg:
+                if pitch_deg > self.config.slouch_enter_deg:
+                    return PostureState.FORWARD_SLOUCH
+                if roll_deg > self.config.lean_enter_deg:
+                    return PostureState.RIGHT_LEAN
+                return PostureState.NEUTRAL
+            return PostureState.LEFT_LEAN
+
+        else:  # NEUTRAL or UNKNOWN
+            if pitch_deg > self.config.slouch_enter_deg:
+                return PostureState.FORWARD_SLOUCH
+            if roll_deg > self.config.lean_enter_deg:
+                return PostureState.RIGHT_LEAN
+            if roll_deg < -self.config.lean_enter_deg:
+                return PostureState.LEFT_LEAN
+            return PostureState.NEUTRAL
+
+    def update(self, angles: OrientationAngles) -> PostureReading:
+        self.last_timestamp_ms = angles.timestamp_ms
+
+        if not angles.valid:
+            return PostureReading(
+                state=self.active_state,
+                pitch_deg=angles.pitch_deg,
+                roll_deg=angles.roll_deg,
+                timestamp_ms=angles.timestamp_ms,
+                dwell_time_ms=0,
+                valid=False
+            )
+
+        self.has_valid_orientation = True
+        instantaneous = self.evaluate_instantaneous_candidate(angles.pitch_deg, angles.roll_deg)
+
+        if self.active_state == PostureState.UNKNOWN:
+            self.active_state = instantaneous
+            self.candidate_state = instantaneous
+            self.state_entry_time_ms = angles.timestamp_ms
+            self.candidate_start_time_ms = angles.timestamp_ms
+            return PostureReading(
+                state=self.active_state,
+                pitch_deg=angles.pitch_deg,
+                roll_deg=angles.roll_deg,
+                timestamp_ms=angles.timestamp_ms,
+                dwell_time_ms=0,
+                valid=True
+            )
+
+        if instantaneous != self.active_state:
+            if instantaneous != self.candidate_state:
+                self.candidate_state = instantaneous
+                self.candidate_start_time_ms = angles.timestamp_ms
+
+            candidate_duration = max(0, angles.timestamp_ms - self.candidate_start_time_ms)
+            if candidate_duration >= self.config.dwell_time_ms:
+                self.active_state = self.candidate_state
+                self.state_entry_time_ms = angles.timestamp_ms
+        else:
+            self.candidate_state = self.active_state
+            self.candidate_start_time_ms = angles.timestamp_ms
+
+        active_dwell = max(0, angles.timestamp_ms - self.state_entry_time_ms)
+        return PostureReading(
+            state=self.active_state,
+            pitch_deg=angles.pitch_deg,
+            roll_deg=angles.roll_deg,
+            timestamp_ms=angles.timestamp_ms,
+            dwell_time_ms=active_dwell,
+            valid=True
+        )
+
+    @staticmethod
+    def state_to_string(state: PostureState) -> str:
+        return state.name
+
+
+class BlePayloadCodec:
+    """Encodes and decodes 14-byte BLE telemetry and 6-byte device status binary payloads."""
+
+    PROTOCOL_VERSION = 0x01
+    TELEMETRY_FORMAT = "<BIhhBBB H"  # 1+4+2+2+1+1+1+2 = 14 bytes
+    TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FORMAT)
+
+    STATUS_FORMAT = "<BBBBBB"  # 6 bytes
+    STATUS_SIZE = struct.calcsize(STATUS_FORMAT)
+
+    @classmethod
+    def encode_telemetry(cls,
+                         timestamp_ms: int,
+                         pitch_deg: float,
+                         roll_deg: float,
+                         posture_state: PostureState,
+                         sensor_valid: bool,
+                         calibration_status: CalibrationStatus,
+                         sequence_id: int) -> bytes:
+        pitch_centi = int(round(pitch_deg * 100.0))
+        pitch_centi = max(-32768, min(32767, pitch_centi))
+
+        roll_centi = int(round(roll_deg * 100.0))
+        roll_centi = max(-32768, min(32767, roll_centi))
+
+        seq = sequence_id & 0xFFFF
+
+        return struct.pack(
+            cls.TELEMETRY_FORMAT,
+            cls.PROTOCOL_VERSION,
+            timestamp_ms & 0xFFFFFFFF,
+            pitch_centi,
+            roll_centi,
+            posture_state.value,
+            1 if sensor_valid else 0,
+            calibration_status.value,
+            seq
+        )
+
+    @classmethod
+    def decode_telemetry(cls, payload: bytes) -> Dict[str, Any]:
+        if len(payload) != cls.TELEMETRY_SIZE:
+            raise ValueError(f"Invalid telemetry payload length: {len(payload)} bytes (expected {cls.TELEMETRY_SIZE})")
+
+        version, ts, pitch_centi, roll_centi, posture_val, valid_val, calib_val, seq = struct.unpack(
+            cls.TELEMETRY_FORMAT, payload
+        )
+
+        if version != cls.PROTOCOL_VERSION:
+            raise ValueError(f"Unsupported protocol version: {version} (expected {cls.PROTOCOL_VERSION})")
+
+        try:
+            posture_state = PostureState(posture_val)
+        except ValueError:
+            posture_state = PostureState.UNKNOWN
+
+        try:
+            calib_status = CalibrationStatus(calib_val)
+        except ValueError:
+            calib_status = CalibrationStatus.UNCALIBRATED
+
+        return {
+            "version": version,
+            "timestamp_ms": ts,
+            "pitch_deg": pitch_centi / 100.0,
+            "roll_deg": roll_centi / 100.0,
+            "posture_state": posture_state,
+            "sensor_valid": bool(valid_val),
+            "calibration_status": calib_status,
+            "sequence_id": seq
+        }
+
+    @classmethod
+    def encode_status(cls,
+                      device_ready: bool,
+                      calibration_status: CalibrationStatus,
+                      imu_connected: bool,
+                      current_posture_state: PostureState,
+                      ble_client_connected: bool) -> bytes:
+        return struct.pack(
+            cls.STATUS_FORMAT,
+            cls.PROTOCOL_VERSION,
+            1 if device_ready else 0,
+            calibration_status.value,
+            1 if imu_connected else 0,
+            current_posture_state.value,
+            1 if ble_client_connected else 0
+        )
+
+    @classmethod
+    def decode_status(cls, payload: bytes) -> Dict[str, Any]:
+        if len(payload) != cls.STATUS_SIZE:
+            raise ValueError(f"Invalid status payload length: {len(payload)} bytes (expected {cls.STATUS_SIZE})")
+
+        version, ready, calib_val, imu_conn, posture_val, ble_conn = struct.unpack(
+            cls.STATUS_FORMAT, payload
+        )
+
+        if version != cls.PROTOCOL_VERSION:
+            raise ValueError(f"Unsupported protocol version: {version} (expected {cls.PROTOCOL_VERSION})")
+
+        try:
+            posture_state = PostureState(posture_val)
+        except ValueError:
+            posture_state = PostureState.UNKNOWN
+
+        try:
+            calib_status = CalibrationStatus(calib_val)
+        except ValueError:
+            calib_status = CalibrationStatus.UNCALIBRATED
+
+        return {
+            "version": version,
+            "device_ready": bool(ready),
+            "calibration_status": calib_status,
+            "imu_connected": bool(imu_conn),
+            "current_posture_state": posture_state,
+            "ble_client_connected": bool(ble_conn)
+        }
+

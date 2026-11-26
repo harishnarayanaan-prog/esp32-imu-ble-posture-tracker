@@ -1,13 +1,13 @@
 # ESP32 IMU BLE Posture Tracker
 
 [![Firmware Architecture](https://img.shields.io/badge/Architecture-PlatformIO%20%2F%20ESP32-blue.svg)](#firmware-architecture)
-[![Test Suite](https://img.shields.io/badge/Tests-19%20Passed-brightgreen.svg)](#testing-instructions)
-[![Phase](https://img.shields.io/badge/Phase%201-Day%204%20Completed-success.svg)](#current-implementation-status)
+[![Test Suite](https://img.shields.io/badge/Tests-46%20Passed-brightgreen.svg)](#testing-instructions)
+[![Phase](https://img.shields.io/badge/Phase%202-Day%205%20Completed-success.svg)](#current-implementation-status)
 [![Simulation Status](https://img.shields.io/badge/Simulation-Verified%20(Synthetic)-orange.svg)](#simulation-instructions)
 
 An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, and stream real-time biofeedback over Bluetooth Low Energy (BLE).
 
-This repository forms **Day 4** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
+This repository forms **Day 5** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
 
 ---
 
@@ -16,66 +16,88 @@ This repository forms **Day 4** of the *21-Day Embedded & IoT Systems Engineerin
 2. [Project Objectives](#project-objectives)
 3. [System Architecture](#system-architecture)
 4. [Hardware Components & Wiring](#hardware-components--wiring)
-5. [Firmware Architecture](#firmware-architecture)
-6. [Sensor Calibration Methodology](#sensor-calibration-methodology)
-7. [Sensor Data Pipeline & Telemetry Format](#sensor-data-pipeline--telemetry-format)
-8. [Simulation & Replay Tooling](#simulation--replay-tooling)
-9. [Testing Instructions](#testing-instructions)
-10. [Current Implementation Status](#current-implementation-status)
-11. [Known Engineering Limitations](#known-engineering-limitations)
-12. [Planned Roadmap (Day 5–Day 7)](#planned-roadmap-day-5day-7)
+5. [Sensor Configuration & Register Interface](#sensor-configuration--register-interface)
+6. [Coordinate System & Mounting Conventions](#coordinate-system--mounting-conventions)
+7. [Calibration Methodology](#calibration-methodology)
+8. [Orientation Estimation (Complementary Filter)](#orientation-estimation-complementary-filter)
+9. [Posture Classification & Hysteresis State Machine](#posture-classification--hysteresis-state-machine)
+10. [BLE GATT Telemetry Protocol Specification](#ble-gatt-telemetry-protocol-specification)
+11. [Firmware Architecture & Schedulers](#firmware-architecture--schedulers)
+12. [Simulation & Replay Tooling](#simulation--replay-tooling)
+13. [Testing Instructions](#testing-instructions)
+14. [Software Verification vs. Physical Hardware Limitations](#software-verification-vs-physical-hardware-limitations)
+15. [PlatformIO Build Diagnostic & Windows Toolchain Notes](#platformio-build-diagnostic--windows-toolchain-notes)
 
 ---
 
 ## Problem Statement
 
-Prolonged static seated postures, forward head translation, and thoracic kyphosis ("slouching") are primary contributors to chronic musculoskeletal pain, spinal degeneration, and reduced pulmonary function among sedentary desk workers. Traditional posture correctors rely on rigid mechanical braces that induce muscle atrophy.
+Prolonged static seated postures, forward head translation, and thoracic kyphosis ("slouching") are primary contributors to chronic musculoskeletal pain, spinal degeneration, and reduced pulmonary function among sedentary workers. Traditional posture correctors rely on rigid mechanical braces that cause muscle atrophy over time.
 
-Electronic wearable posture monitors address this by providing active biofeedback. However, many consumer devices suffer from:
-1. High sensor drift and false alarms caused by uncalibrated MEMS gyroscopes.
-2. Inability to distinguish active walking or body movements from genuine seated postural slouching.
-3. Lack of transparent telemetry and fault tolerance on I2C bus disconnections.
+Electronic wearable posture monitors address this by providing active biofeedback. However, typical prototypes suffer from:
+1. Severe orientation drift and false alarms caused by uncalibrated MEMS gyroscopes.
+2. Inability to distinguish transient small movements (e.g. coughing, reaching, nodding) from sustained poor posture.
+3. Lack of transparent telemetry, non-blocking BLE streaming, and fault tolerance on I2C disconnections.
 
-This project delivers an open-source, mathematically rigorous, low-power embedded solution built on the ESP32 platform.
+This project delivers an open-source, mathematically rigorous, low-power embedded solution built on the ESP32 platform with a dual-rate non-blocking scheduler (50 Hz IMU acquisition / 10 Hz BLE telemetry notifications).
 
 ---
 
 ## Project Objectives
 
 - **Phase 1 (Day 4 - Completed):** Modular MPU6050 I2C driver with address auto-probing, WHO_AM_I identity validation, physical unit conversions, zero-heap stationary calibration with motion rejection gating, and a 50 Hz monotonic telemetry pipeline.
-- **Phase 2 (Day 5 - Planned):** Sensor fusion filter (Complementary Filter / Madgwick AHRS) for real-time Pitch and Roll orientation estimation.
-- **Phase 3 (Day 6 - Planned):** Posture classification state machine (Upright, Slouching, Lateral Leaning, Walking rejection).
-- **Phase 4 (Day 7 - Planned):** Low-power Bluetooth Low Energy (BLE) GATT profile, notifications, and smartphone telemetry streaming.
+- **Phase 2 (Day 5 - Completed):** 
+  - Complementary filter orientation estimator fusing accelerometer gravity vectors and integrated gyroscope rates for pitch and roll angles.
+  - Hysteresis-based posture classification state machine with dwell-time persistence filtering (`NEUTRAL`, `FORWARD_SLOUCH`, `LEFT_LEAN`, `RIGHT_LEAN`, `UNKNOWN`).
+  - ESP32 BLE GATT Server with custom UUIDs, non-blocking 10 Hz telemetry notifications (14-byte packed binary payload), and read/notify device status (6-byte packed binary payload).
+  - Python host verification suite and realistic synthetic datasets with 100% test pass rate (46/46 tests).
+- **Phase 3 (Day 6 - Planned):** Edge filtering, step/walking rejection, and local haptic/buzzer feedback.
+- **Phase 4 (Day 7 - Planned):** Mobile app telemetry consumer / dashboard and low-power sleep profiling.
 
 ---
 
 ## System Architecture
 
 ```mermaid
-flowchart LR
-    subgraph Sensors [Sensing & Hardware Layer]
+flowchart TD
+    subgraph HW [Hardware Layer]
         MPU[InvenSense MPU6050 6-DoF IMU]
         ESP[ESP32 DevKit MCU]
         I2C[(I2C Bus: 400 kHz)]
         MPU <-->|Fast Mode I2C| I2C <--> ESP
     end
 
-    subgraph Firmware [Firmware Layer - Arduino/PlatformIO]
-        HAL[ImuDriver: 14-byte Burst Read]
-        SCAL[Physical Unit Scaling: m/s^2, deg/s]
-        CALIB[Welford's Single-Pass Calibrator]
-        PIPE[50 Hz Monotonic Telemetry Engine]
-        
-        HAL --> SCAL --> CALIB --> PIPE
+    subgraph Driver [Sensor Acquisition & Calibration - 50 Hz]
+        ACQ[Burst Read: 14 Bytes]
+        SCALE[LSB to SI: m/s^2, deg/s]
+        CALIB[Welford Variance Calibrator]
+        ACQ --> SCALE --> CALIB
     end
 
-    subgraph Host_Harness [Verification & Simulation Harness]
-        GEN[generate_imu_data.py]
-        REP[replay_sensor_data.py]
-        TEST[Pytest Suite: 19 Tests]
-        
-        GEN --> REP --> TEST
+    subgraph Estimation [Sensor Fusion & State Machine - 50 Hz]
+        FUSION[Complementary Filter: alpha = 0.96]
+        POSTURE[Posture Classifier: Hysteresis + 1500ms Dwell]
+        CALIB --> FUSION --> POSTURE
     end
+
+    subgraph BLE [BLE GATT Server - 10 Hz Non-Blocking]
+        GATT[GATT Server: Service 19B10000]
+        TELEM[Telemetry Char: 14-byte Payload Notify]
+        STAT[Device Status Char: 6-byte Read/Notify]
+        POSTURE --> TELEM
+        CALIB -.-> STAT
+        GATT --> TELEM
+        GATT --> STAT
+    end
+
+    subgraph Verification [Python Simulation & Test Suite]
+        SIM[generate_imu_data.py: 4 Synthetic Scenarios]
+        REP[replay_sensor_data.py: Pipeline & BLE Verify]
+        TESTS[Pytest: 46 Comprehensive Tests]
+        SIM --> REP --> TESTS
+    end
+
+    ESP --> Driver
 ```
 
 ---
@@ -89,7 +111,7 @@ flowchart LR
 
 ### Wiring Interconnect Table
 
-| ESP32 Pin | MPU6050 (GY-521) Pin | Signal Name | Description | Pull-Up Configuration |
+| ESP32 Pin | MPU6050 Pin | Signal Name | Description | Pull-Up Configuration |
 | :--- | :--- | :--- | :--- | :--- |
 | **3V3** | **VCC** | Power (3.3V DC) | Regulated power from ESP32 | N/A |
 | **GND** | **GND** | Ground | Common reference plane | N/A |
@@ -97,181 +119,236 @@ flowchart LR
 | **GPIO 22** | **SCL** | I2C Serial Clock | Bidirectional open-drain clock | 4.7 kΩ to 3.3V |
 | **GND** | **AD0** | I2C Address Select | Low = `0x68` (Primary address) | Connected to GND |
 
+---
+
+## Sensor Configuration & Register Interface
+
+| Register Address | Name | Configured Value | Description |
+| :--- | :--- | :--- | :--- |
+| `0x6B` | `PWR_MGMT_1` | `0x01` | Wake device from sleep, select PLL with X-axis gyroscope clock reference |
+| `0x1C` | `ACCEL_CONFIG` | `0x08` | Full-scale $\pm 4g$ range ($8192\ \text{LSB}/g$) |
+| `0x1B` | `GYRO_CONFIG` | `0x08` | Full-scale $\pm 500^\circ/\text{s}$ range ($65.5\ \text{LSB}/(^\circ/\text{s})$) |
+| `0x1A` | `CONFIG` (DLPF) | `0x03` | Digital low pass filter: Accel 44 Hz, Gyro 42 Hz (Internal gyro rate: 1000 Hz) |
+| `0x19` | `SMPLRT_DIV` | `0x13` (19 dec) | Sample Rate Divider: $1000 / (1 + 19) = 50\ \text{Hz}$ |
+| `0x75` | `WHO_AM_I` | `0x68` | Device identity register verification |
+
+### Sample Rate Synchronization
+When the MPU6050 DLPF is active (`DLPF_CFG = 1..6`), the gyroscope output rate is $1000\ \text{Hz}$.
+$$\text{Sample Rate} = \frac{\text{Gyroscope Output Rate}}{1 + \text{SMPLRT\_DIV}} = \frac{1000\ \text{Hz}}{1 + 19} = 50\ \text{Hz}$$
+The firmware non-blocking scheduler runs at:
+$$\text{SAMPLING\_PERIOD\_MS} = \frac{1000}{\text{TARGET\_SAMPLING\_RATE\_HZ}} = \frac{1000}{50} = 20\ \text{ms}$$
+This ensures the hardware sensor acquisition rate and firmware loop operate with zero phase jitter.
+
+---
+
+## Coordinate System & Mounting Conventions
+
+The wearable posture tracker supports two documented mounting conventions:
+
+### 1. Primary: Upright Thoracic Spine Mount (`MountingOrientation::UPRIGHT_BACK`)
+The device is worn on the upper thoracic spine (between the scapulae) or upper back:
+- **$+X$ Axis:** Points laterally to the right side of the wearer.
+- **$+Y$ Axis:** Points cranially (upwards along the spine).
+- **$+Z$ Axis:** Points posteriorly (outward backwards away from the wearer's back).
+- **Upright Neutral Reference:** Gravity opposes $+Y$, so $a_y \approx +9.80665\ \text{m/s}^2$, $a_x \approx 0$, $a_z \approx 0$.
+- **Pitch Angle ($\theta$):** Sagittal flexion/extension around the $X$-axis. Forward slouch tilts gravity into $+Z$:
+  $$\text{pitch\_acc} = \text{atan2}(a_z, a_y) \times \frac{180^\circ}{\pi}$$
+  Forward slouch gives **$\text{pitch} > 0^\circ$**; backward lean gives **$\text{pitch} < 0^\circ$**.
+- **Roll Angle ($\phi$):** Coronal lateral flexion around the $Z$-axis. Right lateral lean tilts gravity into $+X$:
+  $$\text{roll\_acc} = \text{atan2}(a_x, \sqrt{a_y^2 + a_z^2}) \times \frac{180^\circ}{\pi}$$
+  Right lean gives **$\text{roll} > 0^\circ$**; left lean gives **$\text{roll} < 0^\circ$**.
+
+### 2. Secondary: Flat Bench Mount (`MountingOrientation::FLAT_BENCH`)
+Used for flat desk testing: $+Z$ opposes gravity ($a_z \approx +9.80665\ \text{m/s}^2$).
+$$\text{pitch\_acc} = \text{atan2}(-a_y, a_z) \times \frac{180^\circ}{\pi}, \quad \text{roll\_acc} = \text{atan2}(a_x, a_z) \times \frac{180^\circ}{\pi}$$
+
 > [!NOTE]
-> If **AD0** is pulled HIGH to 3.3V, the I2C address becomes `0x69`. The driver probes `0x68` first and automatically falls back to `0x69` if no ACK is received.
+> **Yaw Drift Disclaimer:** A 6-axis IMU (accelerometer + gyroscope) lacks a magnetic reference. While pitch and roll are drift-compensated by gravity, yaw (axial rotation) integrates gyro drift over time and is not relied upon for absolute posture classification.
 
 ---
 
-## Firmware Architecture
+## Calibration Methodology
 
-The firmware is located in `firmware/` and follows standard PlatformIO project conventions:
-
-```
-firmware/
-├── platformio.ini         # PlatformIO build configuration for esp32dev
-├── include/
-│   ├── config.h           # Pins, register map, thresholds, and pipeline constants
-│   └── types.h            # Typed enums, raw/scaled/calibrated data structures
-├── src/
-│   ├── imu/
-│   │   ├── imu_driver.h   # MPU6050 driver class definition
-│   │   └── imu_driver.cpp # I2C burst read, register configuration, unit scaling
-│   ├── calibration/
-│   │   ├── calibration.h  # Calibration engine interface
-│   │   └── calibration.cpp# Welford variance/mean, motion rejection logic
-│   └── main.cpp           # 50 Hz monotonic scheduler & serial telemetry
-└── test/
-    └── README.md          # Embedded Unity / PlatformIO testing documentation
-```
-
-### Key Firmware Engineering Highlights
-1. **Zero Dynamic Allocation:** Critical sampling loop and calibration methods operate with zero heap allocation (`malloc`, `new`, dynamic vectors), ensuring predictable real-time execution.
-2. **Synchronous 14-Byte Burst Acquisition:** Reads all 6 inertial axes and temperature in a single continuous I2C burst starting at register `0x3B`, avoiding inter-axis sampling skew.
-3. **Hardware Fault Detection:** Tracks consecutive transaction errors. If errors exceed 5 frames, the driver flags `ERR_DISCONNECTED` and emits explicit invalid data flags rather than masking faults with zeros.
+At startup, the device executes a 200-sample stationary calibration routine over 2.0 seconds:
+1. **Welford's Single-Pass Algorithm:** Calculates mean and variance on the fly in $O(1)$ memory without dynamic allocation:
+   $$\bar{x}_n = \bar{x}_{n-1} + \frac{x_n - \bar{x}_{n-1}}{n}, \quad M_{2,n} = M_{2,n-1} + (x_n - \bar{x}_{n-1})(x_n - \bar{x}_n), \quad s^2 = \frac{M_{2,n}}{n-1}$$
+2. **Motion Rejection Thresholds:**
+   - Accelerometer variance limit: $0.35\ (\text{m/s}^2)^2$
+   - Gyroscope variance limit: $4.0\ (^\circ/\text{s})^2$
+   If the user moves during calibration, the routine returns `ERR_MOTION_DETECTED` and maintains uncalibrated status.
+3. **Bias Subtraction:**
+   $$\text{accel\_bias} = \bar{a} - \mathbf{g}_{\text{expected}}, \quad \text{gyro\_bias} = \bar{\omega} - \mathbf{0}$$
 
 ---
 
-## Sensor Calibration Methodology
+## Orientation Estimation (Complementary Filter)
 
-MEMS sensors possess inherent manufacturing tolerances and thermal biases. During initial device boot, the wearer maintains a stationary reference posture:
+A complementary filter fuses high-frequency angular velocity from the gyroscope with low-frequency gravity vectors from the accelerometer:
+
+$$\theta_t = \alpha \times (\theta_{t-1} + \omega_{\text{pitch}} \times \Delta t) + (1 - \alpha) \times \theta_{\text{acc}}$$
+$$\phi_t = \alpha \times (\phi_{t-1} + \omega_{\text{roll}} \times \Delta t) + (1 - \alpha) \times \phi_{\text{acc}}$$
+
+- **Default Coefficient ($\alpha$):** $0.96$ (Configurable in $[0.80, 0.999]$).
+- **Time Constant ($\tau$):** At 50 Hz ($\Delta t = 0.02\ \text{s}$), $\tau = \frac{\alpha \Delta t}{1 - \alpha} = \frac{0.96 \times 0.02}{0.04} = 0.48\ \text{s}$.
+- **Gap & Stalled Sample Protection:** If $\Delta t \le 0$ or $\Delta t > 0.50\ \text{s}$ (gap timeout), the filter re-seeds immediately from the static accelerometer angles to prevent runaway integration.
+- **Dynamic Acceleration Suppression:** If the total acceleration norm satisfies $\|\mathbf{a}\| < 0.25g$ (freefall) or $\|\mathbf{a}\| > 2.20g$ (impact/jogging), accelerometer angles are ignored and the filter relies exclusively on gyro integration.
+- **Bounds Clamping:** Pitch is clamped to $[-90^\circ, +90^\circ]$ and Roll to $[-180^\circ, +180^\circ]$.
+
+---
+
+## Posture Classification & Hysteresis State Machine
+
+The posture classifier categorizes torso orientation into five discrete ergonomic states:
+- `NEUTRAL` (0): Upright, ergonomic spinal alignment.
+- `FORWARD_SLOUCH` (1): Forward kyphotic thoracic slouch.
+- `LEFT_LEAN` (2): Lateral slouch or tilt to the left.
+- `RIGHT_LEAN` (3): Lateral slouch or tilt to the right.
+- `UNKNOWN` (4): Startup uncalibrated, transitional, or sensor fault state.
 
 ```mermaid
-sequenceDiagram
-    participant U as Wearer (Stationary)
-    participant F as Firmware Calibrator
-    participant S as MPU6050 IMU
+stateDiagram-v2
+    [*] --> UNKNOWN
+    UNKNOWN --> NEUTRAL : Valid Calibrated Data
 
-    U->>F: Device Boot / Stationary Reference
-    loop 200 Samples (2.0s @ 10ms)
-        F->>S: Burst Read Accel & Gyro
-        S-->>F: Raw Sample
-        F->>F: Update Welford's Mean & Variance
-    end
-    alt Sample Variance < Thresholds
-        F->>F: Isolate Gravity (+9.81 m/s^2 on Z-axis)
-        F->>F: Compute Biases: b_accel = mean - g_ref, b_gyro = mean - 0
-        F-->>U: Calibration SUCCESSFUL
-    else Sample Variance > Thresholds (Motion Detected)
-        F-->>U: Calibration REJECTED (Motion Detected)
-        F->>F: Fallback to UNCALIBRATED mode
-    end
+    NEUTRAL --> FORWARD_SLOUCH : Pitch > 15° (sustained >= 1500 ms)
+    FORWARD_SLOUCH --> NEUTRAL : Pitch < 10° (sustained >= 1500 ms)
+
+    NEUTRAL --> RIGHT_LEAN : Roll > 12° (sustained >= 1500 ms)
+    RIGHT_LEAN --> NEUTRAL : Roll < 8° (sustained >= 1500 ms)
+
+    NEUTRAL --> LEFT_LEAN : Roll < -12° (sustained >= 1500 ms)
+    LEFT_LEAN --> NEUTRAL : Roll > -8° (sustained >= 1500 ms)
 ```
 
-### Welford's Algorithm (Zero-Heap Mean & Variance)
-For each sample $k = 1 \dots N$:
-$$\bar{x}_k = \bar{x}_{k-1} + \frac{x_k - \bar{x}_{k-1}}{k}$$
-$$M_{2,k} = M_{2,k-1} + (x_k - \bar{x}_{k-1})(x_k - \bar{x}_k)$$
-$$\text{Var}(x) = \frac{M_{2,N}}{N - 1}$$
+### Engineering Thresholds & Hysteresis
+| Posture State | Entry Threshold | Exit Threshold (to Neutral) | Hysteresis Gap |
+| :--- | :--- | :--- | :--- |
+| **Forward Slouch** | $\text{Pitch} > 15.0^\circ$ | $\text{Pitch} < 10.0^\circ$ | $5.0^\circ$ |
+| **Right Lean** | $\text{Roll} > +12.0^\circ$ | $\text{Roll} < +8.0^\circ$ | $4.0^\circ$ |
+| **Left Lean** | $\text{Roll} < -12.0^\circ$ | $\text{Roll} > -8.0^\circ$ | $4.0^\circ$ |
 
-- **Motion Rejection Gate:** If acceleration sample variance exceeds $0.35\ (\text{m/s}^2)^2$ or gyroscope variance exceeds $4.0\ (^\circ/\text{s})^2$, calibration is rejected.
+### Dwell-Time Persistence Filtering
+- **Duration:** $1500\ \text{ms}$ (75 consecutive samples at 50 Hz).
+- When a candidate posture is detected, a dwell timer begins. The active posture changes only when the candidate state persists uninterrupted for $\ge 1500\ \text{ms}$.
+- Transient movements (e.g. coughing, nodding, adjusting glasses, reaching for a keyboard) that last $< 1500\ \text{ms}$ are rejected, preventing false alarms.
+
+> [!WARNING]
+> **Prototype Disclaimer:** These angular thresholds are engineering benchmarks for wearable prototype validation and do not constitute clinically calibrated medical diagnostic criteria.
 
 ---
 
-## Sensor Data Pipeline & Telemetry Format
+## BLE GATT Telemetry Protocol Specification
 
-The sampling pipeline runs at a target frequency of **50 Hz (20 ms interval)**.
+### UUID Definitions
+- **Custom Service UUID:** `19B10000-E8F2-537E-4F6C-D104768A1214`
+- **Telemetry Characteristic UUID (Notify):** `19B10001-E8F2-537E-4F6C-D104768A1214`
+- **Device Status Characteristic UUID (Read + Notify):** `19B10002-E8F2-537E-4F6C-D104768A1214`
 
-### Structured Telemetry Output (CSV Stream)
-```csv
-timestamp_ms,ax_mps2,ay_mps2,az_mps2,gx_dps,gy_dps,gz_dps,temp_c,cal_status,valid
-```
+### 1. Telemetry Characteristic Binary Payload (14 Bytes Packed, Little-Endian)
 
-| Field | Type | Units | Description |
-| :--- | :--- | :--- | :--- |
-| `timestamp_ms` | `uint32` | Milliseconds | Monotonic system timestamp |
-| `ax_mps2` | `float` | $\text{m/s}^2$ | Calibrated lateral acceleration |
-| `ay_mps2` | `float` | $\text{m/s}^2$ | Calibrated anterior-posterior acceleration |
-| `az_mps2` | `float` | $\text{m/s}^2$ | Calibrated vertical acceleration (opposes gravity) |
-| `gx_dps` | `float` | $^\circ/\text{s}$ | Calibrated pitch angular velocity |
-| `gy_dps` | `float` | $^\circ/\text{s}$ | Calibrated roll angular velocity |
-| `gz_dps` | `float` | $^\circ/\text{s}$ | Calibrated yaw angular velocity |
-| `temp_c` | `float` | $^\circ\text{C}$ | Sensor die temperature ($-999.0$ sentinel if invalid) |
-| `cal_status` | `uint8` | Enum (0–5) | Calibration status ($2 = \text{SUCCESS}$) |
-| `valid` | `uint8` | Boolean (0/1) | Data frame validity flag |
+| Byte Offset | Field Name | Data Type | Units / Encoding | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `version` | `uint8_t` | Constant (`0x01`) | Telemetry protocol version |
+| `1 - 4` | `timestamp_ms` | `uint32_t` | Milliseconds | Uptime timestamp since device boot |
+| `5 - 6` | `pitch_centi_deg` | `int16_t` | $0.01^\circ$ (centidegrees) | Estimated pitch angle (e.g. $15.25^\circ \to 1525$) |
+| `7 - 8` | `roll_centi_deg` | `int16_t` | $0.01^\circ$ (centidegrees) | Estimated roll angle (e.g. $-8.50^\circ \to -850$) |
+| `9` | `posture_state` | `uint8_t` | Enum ($0..4$) | `0=NEUTRAL, 1=SLOUCH, 2=LEFT, 3=RIGHT, 4=UNKNOWN` |
+| `10` | `sensor_valid` | `uint8_t` | Boolean ($0..1$) | `1` if sensor healthy, `0` if invalid or disconnected |
+| `11` | `calibration_status` | `uint8_t` | Enum ($0..5$) | `2` = Calibration Success |
+| `12 - 13` | `sequence_id` | `uint16_t` | Counter | Monotonically incrementing packet sequence ID |
+
+### 2. Device Status Characteristic Binary Payload (6 Bytes Packed, Little-Endian)
+
+| Byte Offset | Field Name | Data Type | Units / Encoding | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `version` | `uint8_t` | Constant (`0x01`) | Status protocol version |
+| `1` | `device_ready` | `uint8_t` | Boolean ($0..1$) | `1` if sensor calibrated and healthy |
+| `2` | `calibration_status` | `uint8_t` | Enum ($0..5$) | Current calibration state |
+| `3` | `imu_connected` | `uint8_t` | Boolean ($0..1$) | `1` if IMU I2C responding, `0` if disconnected |
+| `4` | `current_posture_state`| `uint8_t` | Enum ($0..4$) | Active posture classification |
+| `5` | `ble_client_connected`| `uint8_t` | Boolean ($0..1$) | `1` if central client connected |
+
+---
+
+## Firmware Architecture & Schedulers
+
+The firmware utilizes a non-blocking dual-rate architecture inside `main.cpp`:
+- **50 Hz High-Rate Sensor Pipeline Loop (20 ms interval):**
+  - MPU6050 burst read $\to$ physical scaling $\to$ calibration correction $\to$ complementary filter $\to$ posture classifier.
+  - Serial CSV streaming for debugging.
+  - Deterministic fault detection and non-blocking I2C reconnection attempts every 2.0 seconds.
+- **10 Hz Low-Rate BLE Notification Loop (100 ms interval):**
+  - Constructs 14-byte binary telemetry payload.
+  - Non-blocking notification dispatch (`notifyTelemetry`). If no BLE client is connected, the transmission is skipped with zero latency impact on the 50 Hz IMU loop.
+  - Updates 6-byte device status characteristic.
 
 ---
 
 ## Simulation & Replay Tooling
 
-Because physical hardware was not connected in this development environment, host-side deterministic simulation tooling was developed:
+Because physical hardware was not detected, a Python reference implementation provides simulation and verification.
 
-1. **`simulation/generate_imu_data.py`:** Generates deterministic synthetic datasets for:
-   - Stationary reference posture (`simulated_stationary_50hz.csv`).
-   - Multi-phase posture motion sequence with slumping and leaning (`simulated_posture_sequence_50hz.csv`).
-   - I2C bus disconnection and hardware fault injection (`simulated_fault_disconnection_50hz.csv`).
-2. **`simulation/replay_sensor_data.py`:** Replays synthetic telemetry through the calibration and validation engine at physical 50 Hz pacing or high-speed batch execution.
+### 1. Synthetic Dataset Generator (`simulation/generate_imu_data.py`)
+Generates 4 deterministic synthetic datasets:
+- `data/sample/simulated_stationary_50hz.csv` (10 seconds, 500 samples): Calibration validation.
+- `data/sample/simulated_posture_sequence_50hz.csv` (30 seconds, 1500 samples): Multi-phase posture transitions.
+- `data/sample/simulated_fault_disconnection_50hz.csv` (12 seconds, 600 samples): I2C wire-drop disconnection.
+- `data/sample/simulated_end_to_end_session_50hz.csv` (45 seconds, 2250 samples): Exercises all 10 scenarios (slouch, leans, small movements, recovery, faults).
 
-### Generating Synthetic Data
-```bash
-python simulation/generate_imu_data.py
+```powershell
+.\.venv\Scripts\python.exe simulation\generate_imu_data.py
 ```
 
-### Replaying Telemetry Stream
-```bash
-python simulation/replay_sensor_data.py --file data/sample/simulated_posture_sequence_50hz.csv
+### 2. Telemetry Stream Replay (`simulation/replay_sensor_data.py`)
+Replays any generated CSV dataset through the full pipeline:
+```powershell
+.\.venv\Scripts\python.exe simulation\replay_sensor_data.py --file data\sample\simulated_end_to_end_session_50hz.csv
 ```
 
 ---
 
 ## Testing Instructions
 
-The project test suite is built on **pytest** and tests the exact algorithms implemented in firmware.
-
-### Running Pytest
-```bash
-# Using the local project virtual environment on Drive D:
-.\.venv\Scripts\pytest -v
+Run the test suite using the isolated project interpreter:
+```powershell
+Set-Location 'D:\Projects\Wearable-Sensor-Platform\esp32-imu-ble-posture-tracker'
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### Verification Coverage (19 Passed Tests)
-```
-tests/test_data_pipeline.py::test_timestamp_monotonicity_acceptance PASSED
-tests/test_data_pipeline.py::test_timestamp_non_monotonic_rejection PASSED
-tests/test_data_pipeline.py::test_sample_rate_configuration PASSED
-tests/test_data_pipeline.py::test_sensor_disconnection_handling PASSED
-tests/test_data_pipeline.py::test_deterministic_synthetic_data_generation PASSED
-tests/test_data_pipeline.py::test_full_data_pipeline_end_to_end PASSED
-tests/test_imu_calibration.py::test_stationary_calibration_acceptance PASSED
-tests/test_imu_calibration.py::test_accelerometer_offset_calculation PASSED
-tests/test_imu_calibration.py::test_gyroscope_bias_calculation PASSED
-tests/test_imu_calibration.py::test_moving_sensor_accel_rejection PASSED
-tests/test_imu_calibration.py::test_moving_sensor_gyro_rejection PASSED
-tests/test_imu_calibration.py::test_insufficient_samples_timeout PASSED
-tests/test_imu_calibration.py::test_gravity_reference_axis_alignment PASSED
-tests/test_imu_calibration.py::test_calibration_bias_subtraction PASSED
-tests/test_sensor_validation.py::test_accelerometer_range_conversions PASSED
-tests/test_sensor_validation.py::test_gyroscope_range_conversions PASSED
-tests/test_sensor_validation.py::test_temperature_conversion PASSED
-tests/test_sensor_validation.py::test_invalid_sensor_data_rejection PASSED
-tests/test_sensor_validation.py::test_range_saturation_boundaries PASSED
-```
+### Test Coverage Summary (46 Tests, 100% Pass)
+- `tests/test_orientation_estimator.py` (10 tests): Neutral posture, positive/negative pitch, positive/negative roll, gyro integration, accel correction, irregular $dt$, gap timeouts, NaN rejection, disconnection recovery, angle clamping.
+- `tests/test_posture_classifier.py` (7 tests): Startup UNKNOWN, neutral sway, slouch entry/exit hysteresis, lateral lean hysteresis, small movement rejection, invalid sample handling.
+- `tests/test_ble_protocol.py` (7 tests): 14-byte telemetry encoding/decoding, 6-byte status encoding/decoding, version checks, timestamp preservation, centidegree roundtrip, truncated payload rejection, boundary values.
+- `tests/test_end_to_end_pipeline.py` (3 tests): Multi-stage session transitions, disconnection recovery, BLE streaming consistency.
+- `tests/test_data_pipeline.py` (6 tests): Monotonicity, sample rate adherence, fault counters.
+- `tests/test_imu_calibration.py` (8 tests): Welford single-pass algorithm, motion rejection, gravity axis alignment.
+- `tests/test_sensor_validation.py` (5 tests): Sensitivity scalers, range conversions, saturation limits.
 
 ---
 
-## Current Implementation Status
+## Software Verification vs. Physical Hardware Limitations
 
-| Feature / Module | Status | Evidence / Notes |
+| Feature / Subsystem | Software Verification Status | Physical Hardware Status |
 | :--- | :--- | :--- |
-| **MPU6050 Driver C++** | **Implemented** | `firmware/src/imu/` contains complete register definitions, burst reads, conversions. |
-| **Stationary Calibration C++** | **Implemented** | `firmware/src/calibration/` implements Welford algorithm and motion gating. |
-| **50 Hz Telemetry Engine C++** | **Implemented** | `firmware/src/main.cpp` enforces monotonic 20 ms loop schedule. |
-| **Python Simulation Harness** | **Simulated** | Deterministic generators produce synthetic data; clearly labelled as simulated. |
-| **Unit Test Suite** | **Verified** | 19 / 19 tests passed under pytest 9.2.0. |
-| **Physical Hardware Execution** | **Not Tested** | No physical ESP32 or MPU6050 detected on host COM ports. No fabricated measurements. |
-| **BLE GATT Service** | **Planned (Day 7)** | Scheduled for Phase 4. |
+| **MPU6050 Driver Logic** | Verified (unit tests, scaling math) | **Unverified** (No physical sensor connected) |
+| **I2C Bus Communication** | Verified (timeout & burst read logic) | **Unverified** (No physical I2C signals probed) |
+| **Stationary Calibration** | Verified (Welford algorithm, synthetic data) | **Unverified** (No real MEMS bias measured) |
+| **Complementary Filter** | Verified (46 pytest tests, numerical bounds) | **Unverified** (Requires live human motion) |
+| **Posture Classification** | Verified (hysteresis, 1500ms dwell rejection) | **Unverified** (Requires physical wearable harness) |
+| **BLE GATT Server** | Verified (C++ source, 14-byte Python codec) | **Unverified** (Requires physical ESP32 broadcasting) |
+| **ESP32 Firmware Flash** | **Blocked** (Toolchain DLL issue in sandbox) | **Unverified** (No board connected; upload disabled) |
 
 ---
 
-## Known Engineering Limitations
+## PlatformIO Build Diagnostic & Windows Toolchain Notes
 
-1. **Stationary Bias Calibration Only:** Single-axis stationary calibration estimates zero-rate gyro bias and accelerometer offset along the gravity axis. It does not calibrate cross-axis sensitivity, non-orthogonality, or non-linear scale factor errors.
-2. **Thermal Drift:** Gyroscope bias drifts with ambient temperature. Dynamic continuous bias correction will be addressed in Day 5.
-3. **No Absolute Heading:** The MPU6050 lacks a 3-axis magnetometer. Yaw will slowly drift over long operating periods; however, spinal posture tracking relies almost entirely on Pitch (slouch) and Roll (lean), which are referenced to absolute gravity.
-
----
-
-## Planned Roadmap (Day 5–Day 7)
-
-- **Day 5 (Phase 2):** Sensor Fusion Implementation — Complementary Filter and Madgwick AHRS quaternion orientation tracking.
-- **Day 6 (Phase 3):** Ergonomic Posture Classifier — Slouching detection state machine with hysteresis, debounce, and walking movement rejection.
-- **Day 7 (Phase 4):** Bluetooth Low Energy (BLE) Integration — Custom GATT service, battery level service, and mobile posture notifications.
+During compilation of the ESP32 firmware on Windows, the Xtensa GCC cross-compiler (`xtensa-esp-elf-g++.exe`) encountered a Windows security/isolation failure:
+```text
+EXCEPTION: OSError [WinError 623] {Illegal System DLL Relocation}
+The system DLL %hs was relocated in memory. The application will not run properly.
+The relocation occurred because the DLL %hs occupied an address range reserved for Windows system DLLs.
+```
+- **PlatformIO Version:** 6.2.0 (Project-local in `.venv`, Core dir: `.platformio/` on Drive D).
+- **Toolchain Status:** Downloaded and installed (`toolchain-xtensa-esp-elf@14.2.0`, `framework-arduinoespressif32@4.30312.261116`, `esptool@2.50400.0`).
+- **Bootloader Generation:** Successful via `esptool` (`Merged 2 ELF sections. Successfully created ESP32 image.`).
+- **C++ Compilation Status:** **Unverified.** The Espressif GCC Windows binaries collide with Windows Address Space Layout Randomization (ASLR) in this execution environment. Firmware compilation remains honestly documented as unverified until built in a native Windows or Linux CI environment.

@@ -2,8 +2,8 @@
 """IMU Telemetry Replay & Pipeline Verification Tool.
 
 Reads recorded or synthetic CSV telemetry datasets, feeds them into the
-IMU calibration and data pipeline, validates monotonicity and error handling,
-and outputs statistical telemetry diagnostics.
+IMU calibration, orientation estimation, and posture classification pipeline,
+validates BLE telemetry payload encoding/decoding, and outputs statistical diagnostics.
 
 NOTICE: Replay operates on synthetic datasets. Outputs are strictly labelled
 as SIMULATED.
@@ -16,12 +16,23 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 
+# Ensure local imports work regardless of execution location
+script_dir = Path(__file__).resolve().parent
+if str(script_dir) not in sys.path:
+    sys.path.insert(0, str(script_dir))
+
 from imu_pipeline import (
     ImuScaledSample,
+    ImuCalibratedSample,
     ImuCalibrator,
     ImuDataPipeline,
     CalibrationStatus,
-    GravityReferenceAxis
+    GravityReferenceAxis,
+    MountingOrientation,
+    OrientationEstimator,
+    PostureClassifier,
+    PostureState,
+    BlePayloadCodec
 )
 
 
@@ -39,8 +50,10 @@ def run_pipeline_replay(csv_path: Path,
     """Executes pipeline replay over dataset."""
     df = load_telemetry_csv(csv_path)
 
-    calibrator = ImuCalibrator(ref_axis=GravityReferenceAxis.AXIS_Z_POS)
+    calibrator = ImuCalibrator(ref_axis=GravityReferenceAxis.AXIS_Y_POS)
     pipeline = ImuDataPipeline(target_rate_hz=50, disconnect_threshold=5)
+    estimator = OrientationEstimator(alpha=0.96, orientation=MountingOrientation.UPRIGHT_BACK)
+    classifier = PostureClassifier()
 
     samples = []
     for _, row in df.iterrows():
@@ -52,7 +65,7 @@ def run_pipeline_replay(csv_path: Path,
             gx_deg_s=float(row['gx_deg_s']),
             gy_deg_s=float(row['gy_deg_s']),
             gz_deg_s=float(row['gz_deg_s']),
-            temp_c=float(row['temp_c']),
+            temp_c=float(row.get('temp_c', 28.0)),
             valid=bool(int(row['valid']))
         )
         samples.append(sample)
@@ -74,40 +87,48 @@ def run_pipeline_replay(csv_path: Path,
             off = calibrator.offsets
             print(f"  Accel Biases (m/s^2): X={off.accel_bias_mps2[0]:.4f}, Y={off.accel_bias_mps2[1]:.4f}, Z={off.accel_bias_mps2[2]:.4f}")
             print(f"  Gyro Biases (deg/s):   X={off.gyro_bias_deg_s[0]:.4f}, Y={off.gyro_bias_deg_s[1]:.4f}, Z={off.gyro_bias_deg_s[2]:.4f}")
-            print(f"  Accel Variances:      X={off.accel_var_mps4[0]:.5f}, Y={off.accel_var_mps4[1]:.5f}, Z={off.accel_var_mps4[2]:.5f}")
-            print(f"  Gyro Variances:       X={off.gyro_var_deg2s2[0]:.5f}, Y={off.gyro_var_deg2s2[1]:.5f}, Z={off.gyro_var_deg2s2[2]:.5f}")
         else:
-            print(f"  Calibration rejected due to motion or sensor timeout.")
+            print(f"  Operating with uncalibrated baseline (or reference orientation).")
 
     # 2. Pipeline Streaming Phase
     accepted_samples = 0
     fault_events = []
     pitch_angles = []
     roll_angles = []
+    posture_counts = {p.name: 0 for p in PostureState}
+    ble_valid_count = 0
 
     start_wall_time = time.time()
     for i, sample in enumerate(samples):
-        # Pipeline integrity check
         accepted, msg = pipeline.process(sample)
         if accepted:
             accepted_samples += 1
-            # Apply calibration
             cal = calibrator.apply(sample)
+            angles = estimator.update(cal)
+            reading = classifier.update(angles)
 
-            # Compute tilt angles (pitch, roll) for posture estimation
-            # Pitch: rotation around Y-axis (forward/backward)
-            # Roll: rotation around X-axis (lateral lean)
-            norm = np.sqrt(cal.ax_mps2**2 + cal.ay_mps2**2 + cal.az_mps2**2)
-            if norm > 1e-3:
-                pitch = np.degrees(np.arctan2(-cal.ax_mps2, np.sqrt(cal.ay_mps2**2 + cal.az_mps2**2)))
-                roll = np.degrees(np.arctan2(cal.ay_mps2, cal.az_mps2))
-                pitch_angles.append(pitch)
-                roll_angles.append(roll)
+            pitch_angles.append(reading.pitch_deg)
+            roll_angles.append(reading.roll_deg)
+            posture_counts[reading.state.name] += 1
+
+            # BLE packet encode/decode check
+            pkt = BlePayloadCodec.encode_telemetry(
+                timestamp_ms=reading.timestamp_ms,
+                pitch_deg=reading.pitch_deg,
+                roll_deg=reading.roll_deg,
+                posture_state=reading.state,
+                sensor_valid=reading.valid,
+                calibration_status=cal_status,
+                sequence_id=i
+            )
+            decoded = BlePayloadCodec.decode_telemetry(pkt)
+            if decoded['sequence_id'] == (i & 0xFFFF):
+                ble_valid_count += 1
         else:
             fault_events.append((sample.timestamp_ms, msg))
 
         if realtime:
-            time.sleep(0.02)  # 50 Hz simulated real-time pacing
+            time.sleep(0.02)  # 50 Hz pacing
 
     replay_duration = time.time() - start_wall_time
 
@@ -121,18 +142,20 @@ def run_pipeline_replay(csv_path: Path,
         'max_pitch_deg': float(np.max(pitch_angles)) if pitch_angles else 0.0,
         'mean_roll_deg': float(np.mean(roll_angles)) if roll_angles else 0.0,
         'max_roll_deg': float(np.max(roll_angles)) if roll_angles else 0.0,
+        'posture_distribution': posture_counts,
+        'ble_verified_packets': ble_valid_count,
         'replay_duration_s': replay_duration
     }
 
     if verbose:
         print(f"\n[STREAMING SUMMARY]")
-        print(f"  Accepted Samples: {accepted_samples} / {len(samples)} ({accepted_samples/len(samples)*100:.1f}%)")
-        print(f"  Fault Events:     {len(fault_events)}")
-        if fault_events:
-            print(f"  Sample Fault:     Timestamp {fault_events[0][0]} ms -> {fault_events[0][1]}")
-        print(f"  Max Pitch (Slump): {summary['max_pitch_deg']:.2f} deg")
-        print(f"  Max Roll (Lean):   {summary['max_roll_deg']:.2f} deg")
-        print(f"  Execution Time:   {replay_duration:.3f} s")
+        print(f"  Accepted Samples:     {accepted_samples} / {len(samples)} ({accepted_samples/len(samples)*100:.1f}%)")
+        print(f"  BLE Valid Packets:    {ble_valid_count} / {accepted_samples}")
+        print(f"  Fault Events:         {len(fault_events)}")
+        print(f"  Max Pitch (Slump):    {summary['max_pitch_deg']:.2f} deg")
+        print(f"  Max Roll (Lean):      {summary['max_roll_deg']:.2f} deg")
+        print(f"  Posture Distribution: {posture_counts}")
+        print(f"  Execution Time:       {replay_duration:.3f} s")
         print(f"==================================================================\n")
 
     return summary
@@ -140,7 +163,7 @@ def run_pipeline_replay(csv_path: Path,
 
 def main():
     parser = argparse.ArgumentParser(description="Replay and Validate IMU Telemetry Stream")
-    parser.add_argument("--file", type=str, default="data/sample/simulated_posture_sequence_50hz.csv",
+    parser.add_argument("--file", type=str, default="data/sample/simulated_end_to_end_session_50hz.csv",
                         help="Path to CSV dataset to replay")
     parser.add_argument("--calib-samples", type=int, default=200,
                         help="Number of initial samples dedicated to stationary calibration")

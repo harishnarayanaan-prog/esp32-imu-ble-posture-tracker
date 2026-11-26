@@ -131,3 +131,75 @@ struct CalibrationOffsets {
     float gyro_var_deg2s2[3]; // Sample variance across calibration window
     bool is_calibrated;       // True if calibration passed motion criteria
 };
+
+// ==============================================================================
+// 4. POSTURE STATES & ORIENTATION STRUCTURES
+// ==============================================================================
+
+/**
+ * @brief Posture classification states.
+ */
+enum class PostureState : uint8_t {
+    NEUTRAL = 0,        // Upright, ergonomically aligned posture
+    FORWARD_SLOUCH = 1, // Significant forward spinal flexion
+    LEFT_LEAN = 2,      // Lateral flexion to the left
+    RIGHT_LEAN = 3,     // Lateral flexion to the right
+    UNKNOWN = 4         // Startup uncalibrated, transition, or sensor fault
+};
+
+/**
+ * @brief Estimated orientation angles in degrees.
+ */
+struct OrientationAngles {
+    float pitch_deg;        // Forward (>0) / backward (<0) tilt in degrees
+    float roll_deg;         // Right (>0) / left (<0) tilt in degrees
+    uint32_t timestamp_ms;  // Timestamp of the estimate
+    bool valid;             // True if orientation estimate is reliable
+};
+
+/**
+ * @brief Complete classified posture reading with dwell and angle telemetry.
+ */
+struct PostureReading {
+    PostureState state;     // Active classified state
+    float pitch_deg;        // Estimated pitch
+    float roll_deg;         // Estimated roll
+    uint32_t timestamp_ms;  // Current sample timestamp
+    uint32_t dwell_time_ms; // Duration active state has been sustained
+    bool valid;             // Validity flag
+};
+
+// ==============================================================================
+// 5. BLE TELEMETRY BINARY PAYLOADS (PACKED, DETERMINISTIC)
+// ==============================================================================
+
+#pragma pack(push, 1)
+
+/**
+ * @brief 14-byte compact binary telemetry payload transmitted via BLE notification.
+ */
+struct BleTelemetryPayload {
+    uint8_t  version;             // Protocol version (0x01)
+    uint32_t timestamp_ms;        // System timestamp in milliseconds
+    int16_t  pitch_centi_deg;     // Pitch in centidegrees (deg * 100)
+    int16_t  roll_centi_deg;      // Roll in centidegrees (deg * 100)
+    uint8_t  posture_state;       // PostureState (0..4)
+    uint8_t  sensor_valid;        // 1 if sensor healthy, 0 if fault
+    uint8_t  calibration_status;  // CalibrationStatus enum
+    uint16_t sequence_id;         // Monotonic telemetry packet sequence counter
+};
+
+/**
+ * @brief 6-byte compact binary device status payload.
+ */
+struct BleDeviceStatusPayload {
+    uint8_t version;              // Protocol version (0x01)
+    uint8_t device_ready;         // 1 if initialized and calibrated
+    uint8_t calibration_status;   // CalibrationStatus enum
+    uint8_t imu_connected;        // 1 if IMU responding, 0 if disconnected
+    uint8_t current_posture_state;// Current active PostureState
+    uint8_t ble_client_connected; // 1 if central client connected
+};
+
+#pragma pack(pop)
+

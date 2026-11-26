@@ -101,3 +101,36 @@
 // Variance in angular velocity (deg/s)^2 during calibration window.
 // If moving, variance exceeds 4.0 (deg/s)^2 (std dev > 2.0 deg/s)
 #define CALIB_MAX_GYRO_VAR_DEG2S2  4.0f
+
+// ==============================================================================
+// 6. ORIENTATION ESTIMATION PARAMETERS (COMPLEMENTARY FILTER)
+// ==============================================================================
+#define COMPLEMENTARY_FILTER_ALPHA_DEFAULT 0.96f
+#define COMPLEMENTARY_FILTER_ALPHA_MIN     0.80f
+#define COMPLEMENTARY_FILTER_ALPHA_MAX     0.999f
+#define ORIENTATION_MAX_DT_SEC             0.50f  // Guard against runaway integration after gaps (>500ms)
+#define ACCEL_MAGNITUDE_MIN_G              0.25f  // Freefall boundary: ignore accel angle if below
+#define ACCEL_MAGNITUDE_MAX_G              2.20f  // Dynamic acceleration boundary: ignore accel angle if above
+
+// ==============================================================================
+// 7. POSTURE CLASSIFICATION THRESHOLDS & HYSTERESIS (DEGREES & MS)
+// ==============================================================================
+// Prototype engineering thresholds (Not medical assessments)
+#define POSTURE_SLOUCH_ENTER_DEG           15.0f // Pitch threshold to enter forward slouch
+#define POSTURE_SLOUCH_EXIT_DEG            10.0f // Pitch threshold to return to neutral (5 deg hysteresis)
+#define POSTURE_LEAN_ENTER_DEG             12.0f // Roll threshold (+/-) to enter lateral lean
+#define POSTURE_LEAN_EXIT_DEG              8.0f  // Roll threshold (+/-) to return to neutral (4 deg hysteresis)
+#define POSTURE_DWELL_TIME_MS              1500  // Must sustain candidate posture for 1.5s before state changes
+
+// ==============================================================================
+// 8. BLE GATT SERVER & TELEMETRY CONFIGURATION
+// ==============================================================================
+#define BLE_DEVICE_NAME                    "ESP32-PostureTracker"
+#define BLE_SERVICE_UUID                   "19B10000-E8F2-537E-4F6C-D104768A1214"
+#define BLE_CHAR_TELEMETRY_UUID            "19B10001-E8F2-537E-4F6C-D104768A1214"
+#define BLE_CHAR_STATUS_UUID               "19B10002-E8F2-537E-4F6C-D104768A1214"
+
+#define BLE_TELEMETRY_RATE_HZ              10    // 10 Hz telemetry notifications
+#define BLE_TELEMETRY_PERIOD_MS            (1000 / BLE_TELEMETRY_RATE_HZ) // 100 ms interval
+#define BLE_PROTOCOL_VERSION               0x01
+
