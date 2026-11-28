@@ -134,3 +134,29 @@
 #define BLE_TELEMETRY_PERIOD_MS            (1000 / BLE_TELEMETRY_RATE_HZ) // 100 ms interval
 #define BLE_PROTOCOL_VERSION               0x01
 
+// ==============================================================================
+// 9. DAY 6: MOTION & WALKING DETECTION CONFIGURATION
+// ==============================================================================
+#define MOTION_STEP_ACCEL_THRESH_MPS2      1.80f // Peak dynamic acceleration threshold for step
+#define MOTION_MIN_STEP_INTERVAL_MS        330   // Min interval between steps (~3.0 Hz max cadence)
+#define MOTION_MAX_STEP_INTERVAL_MS        1200  // Max interval between steps (~0.83 Hz min cadence)
+#define MOTION_CONFIRM_STEPS               2     // Number of rhythmic steps to enter WALKING
+#define MOTION_COOLDOWN_MS                 1800  // Inactivity cooldown to exit WALKING -> STATIONARY
+#define MOTION_ENERGY_UNCERTAIN_THRESH     18.0f // Variance threshold for erratic/uncertain motion
+#define MOTION_ENERGY_WINDOW_SIZE          25    // 25 samples = 500 ms rolling window at 50 Hz
+
+// ==============================================================================
+// 10. DAY 6: POSTURE ALERT & ACTUATOR TIMING CONFIGURATION
+// ==============================================================================
+#define ALERT_SLOUCH_DWELL_MS              1500  // Dwell required in slouch/lean before firing alert
+#define ALERT_COOLDOWN_MS                  3000  // Min cooldown between repeated alerts (anti-storm)
+#define ALERT_ESCALATION_DWELL_MS          5000  // Escalate to DUAL alert after 5000 ms sustained slouch
+#define ALERT_BUZZER_FREQ_HZ               2700  // Resonant buzzer audio frequency (Hz)
+#define ALERT_BUZZER_DURATION_MS           200   // Tone pulse duration (ms)
+#define ALERT_HAPTIC_DURATION_MS           300   // Vibration pulse duration (ms)
+
+// Hardware GPIO pin definitions (for physical target; simulated when mocked)
+#define PIN_BUZZER                         25
+#define PIN_HAPTIC                         26
+
+

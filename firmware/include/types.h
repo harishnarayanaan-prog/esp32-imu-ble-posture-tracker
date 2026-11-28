@@ -203,3 +203,64 @@ struct BleDeviceStatusPayload {
 
 #pragma pack(pop)
 
+// ==============================================================================
+// 6. DAY 6: MOTION DETECTION, ALERTS & ACTUATOR STATES
+// ==============================================================================
+
+/**
+ * @brief Motion classification states.
+ */
+enum class MotionState : uint8_t {
+    STATIONARY = 0,       // Wearer stationary (sitting / standing still)
+    WALKING = 1,          // Periodic rhythmic stepping detected
+    MOTION_UNCERTAIN = 2  // Erratic motion, sensor artifact, or insufficient cadence
+};
+
+/**
+ * @brief Output from motion detection processing.
+ */
+struct MotionReading {
+    MotionState state;        // Current motion classification
+    float dyn_accel_mps2;     // Dynamic acceleration ||a|| - g (m/s^2)
+    float step_cadence_hz;    // Stepping cadence in Hz (0.0 if not walking)
+    uint32_t steps_detected;  // Cumulative steps counted
+    uint32_t timestamp_ms;    // Timestamp
+    float motion_energy;      // Windowed variance/energy of acceleration
+};
+
+/**
+ * @brief Posture alert types.
+ */
+enum class AlertType : uint8_t {
+    NONE = 0,
+    BUZZER = 1,
+    HAPTIC = 2,
+    DUAL = 3
+};
+
+/**
+ * @brief Event record emitted by PostureAlertManager.
+ */
+struct AlertEvent {
+    uint32_t timestamp_ms;
+    AlertType alert_type;
+    PostureState posture_state;
+    uint32_t dwell_time_ms;
+    bool suppressed;
+    const char* reason;
+};
+
+/**
+ * @brief Hardware actuator output states.
+ */
+struct ActuatorState {
+    bool buzzer_active;
+    uint32_t buzzer_end_time_ms;
+    uint16_t buzzer_freq_hz;
+    bool haptic_active;
+    uint32_t haptic_end_time_ms;
+    uint32_t total_buzzer_activations;
+    uint32_t total_haptic_activations;
+};
+
+

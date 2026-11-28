@@ -5,7 +5,8 @@ host-side verification, unit testing, and simulation replay.
 """
 
 from dataclasses import dataclass
-from enum import Enum, auto
+from enum import Enum, IntEnum, auto
+import enum
 from typing import Optional, List, Tuple, Dict, Any
 import math
 import struct
@@ -562,6 +563,11 @@ class PostureClassifier:
                 valid=True
             )
 
+        if self.last_timestamp_ms is not None and (angles.timestamp_ms - self.last_timestamp_ms) > 500:
+            # Timestamp gap protection: reset dwell reference across gaps
+            self.candidate_start_time_ms = angles.timestamp_ms
+            self.state_entry_time_ms = angles.timestamp_ms
+
         if instantaneous != self.active_state:
             if instantaneous != self.candidate_state:
                 self.candidate_state = instantaneous
@@ -570,7 +576,7 @@ class PostureClassifier:
             candidate_duration = max(0, angles.timestamp_ms - self.candidate_start_time_ms)
             if candidate_duration >= self.config.dwell_time_ms:
                 self.active_state = self.candidate_state
-                self.state_entry_time_ms = angles.timestamp_ms
+                self.state_entry_time_ms = self.candidate_start_time_ms
         else:
             self.candidate_state = self.active_state
             self.candidate_start_time_ms = angles.timestamp_ms
@@ -709,4 +715,390 @@ class BlePayloadCodec:
             "current_posture_state": posture_state,
             "ble_client_connected": bool(ble_conn)
         }
+
+
+# ============================================================================
+# Day 6 Additions: Motion Detection, Actuator Simulation & Posture Alert Manager
+# ============================================================================
+
+class MotionState(enum.IntEnum):
+    """Motion classification states."""
+    STATIONARY = 0
+    WALKING = 1
+    MOTION_UNCERTAIN = 2
+
+
+@dataclass
+class MotionReading:
+    """Output from motion detection processing."""
+    state: MotionState
+    dyn_accel: float          # Dynamic acceleration magnitude: ||a|| - g (m/s^2)
+    step_cadence_hz: float    # Estimated stepping cadence (Hz), 0.0 if not walking
+    steps_detected: int       # Total cumulative steps detected
+    timestamp_ms: int         # Milliseconds
+    motion_energy: float = 0.0  # Windowed variance / energy of acceleration
+
+
+@dataclass
+class MotionConfig:
+    """Configurable thresholds for walking and motion detection."""
+    sample_rate_hz: float = 50.0
+    gravity_mps2: float = 9.80665
+    step_accel_threshold: float = 1.8       # Peak dynamic accel threshold for step (m/s^2)
+    min_step_interval_ms: int = 330         # Maximum ~3.0 Hz cadence (333 ms)
+    max_step_interval_ms: int = 1200        # Minimum ~0.83 Hz cadence (1200 ms)
+    confirm_steps: int = 2                  # Consecutive rhythmic steps required to enter WALKING
+    cooldown_ms: int = 1800                 # Silence duration without step to exit WALKING -> STATIONARY
+    motion_energy_uncertain_thresh: float = 18.0  # High erratic energy threshold -> MOTION_UNCERTAIN
+    timestamp_gap_thresh_ms: int = 500      # Gap duration resetting detector state
+
+
+class MotionDetector:
+    """Detects periodic stepping (walking) and distinguishes from stationary stance or erratic motion.
+    
+    Mounted on the upper thoracic spine, walking exhibits periodic vertical/resultant acceleration
+    peaks between 1.0 and 3.0 Hz (approx. 330 ms to 1200 ms interval).
+    """
+
+    def __init__(self, config: Optional[MotionConfig] = None):
+        self.config = config or MotionConfig()
+        self.state = MotionState.STATIONARY
+        self.total_steps = 0
+        self.consecutive_steps = 0
+        self.last_step_time_ms: Optional[int] = None
+        self.last_timestamp_ms: Optional[int] = None
+        self.cadence_hz = 0.0
+        
+        # Peak detection tracking
+        self.prev_dyn_accel = 0.0
+        self.prev_prev_dyn_accel = 0.0
+        self.last_sample_time_ms: Optional[int] = None
+        
+        # Energy window (rolling variance approximation)
+        self.energy_window: List[float] = []
+        self.window_size = 25  # 0.5 s at 50 Hz
+
+    def reset(self) -> None:
+        self.state = MotionState.STATIONARY
+        self.total_steps = 0
+        self.consecutive_steps = 0
+        self.last_step_time_ms = None
+        self.last_timestamp_ms = None
+        self.cadence_hz = 0.0
+        self.prev_dyn_accel = 0.0
+        self.prev_prev_dyn_accel = 0.0
+        self.last_sample_time_ms = None
+        self.energy_window.clear()
+
+    def update(self, imu_reading: CalibratedReading) -> MotionReading:
+        t_ms = imu_reading.timestamp_ms
+
+        if not imu_reading.valid:
+            return MotionReading(
+                state=MotionState.MOTION_UNCERTAIN,
+                dyn_accel=0.0,
+                step_cadence_hz=0.0,
+                steps_detected=self.total_steps,
+                timestamp_ms=t_ms,
+                motion_energy=0.0
+            )
+
+        # Gap detection
+        if self.last_timestamp_ms is not None and (t_ms - self.last_timestamp_ms) > self.config.timestamp_gap_thresh_ms:
+            self.consecutive_steps = 0
+            self.last_step_time_ms = None
+            self.state = MotionState.STATIONARY
+            self.cadence_hz = 0.0
+            self.energy_window.clear()
+
+        self.last_timestamp_ms = t_ms
+
+        # Compute dynamic acceleration: ||a|| - g
+        ax = getattr(imu_reading, 'ax_mps2', getattr(imu_reading, 'ax', 0.0))
+        ay = getattr(imu_reading, 'ay_mps2', getattr(imu_reading, 'ay', 0.0))
+        az = getattr(imu_reading, 'az_mps2', getattr(imu_reading, 'az', 0.0))
+        norm_a = math.sqrt(ax**2 + ay**2 + az**2)
+        dyn_accel = abs(norm_a - self.config.gravity_mps2)
+
+        # Track motion energy (variance in rolling window)
+        self.energy_window.append(dyn_accel)
+        if len(self.energy_window) > self.window_size:
+            self.energy_window.pop(0)
+
+        mean_energy = sum(self.energy_window) / len(self.energy_window)
+        var_energy = sum((x - mean_energy) ** 2 for x in self.energy_window) / len(self.energy_window)
+
+        # Peak detection: local maximum above threshold
+        step_detected = False
+        if self.prev_dyn_accel > self.config.step_accel_threshold and \
+           self.prev_dyn_accel >= self.prev_prev_dyn_accel and \
+           self.prev_dyn_accel >= dyn_accel:
+            # Candidate peak at previous sample
+            peak_time_ms = self.last_sample_time_ms if self.last_sample_time_ms is not None else t_ms
+            
+            if self.last_step_time_ms is None:
+                # First isolated peak
+                self.consecutive_steps = 1
+                self.last_step_time_ms = peak_time_ms
+                self.total_steps += 1
+                step_detected = True
+            else:
+                interval_ms = peak_time_ms - self.last_step_time_ms
+                if self.config.min_step_interval_ms <= interval_ms <= self.config.max_step_interval_ms:
+                    # Rhythmic step within valid walking interval
+                    self.consecutive_steps += 1
+                    self.total_steps += 1
+                    self.cadence_hz = 1000.0 / interval_ms
+                    self.last_step_time_ms = peak_time_ms
+                    step_detected = True
+                elif interval_ms > self.config.max_step_interval_ms:
+                    # Too much time elapsed: restart rhythmic cadence counting
+                    self.consecutive_steps = 1
+                    self.total_steps += 1
+                    self.last_step_time_ms = peak_time_ms
+                    step_detected = True
+                else:
+                    # Sub-interval bounce / artifact: ignore
+                    pass
+
+        # Update state based on rhythm, energy & cooldown
+        if var_energy > self.config.motion_energy_uncertain_thresh:
+            # High chaotic/erratic energy overrides rhythmic stepping
+            self.state = MotionState.MOTION_UNCERTAIN
+            self.cadence_hz = 0.0
+            self.consecutive_steps = 0
+        elif self.consecutive_steps >= self.config.confirm_steps:
+            # Check if cooldown has expired
+            if self.last_step_time_ms is not None and (t_ms - self.last_step_time_ms) > self.config.cooldown_ms:
+                self.state = MotionState.STATIONARY
+                self.cadence_hz = 0.0
+                self.consecutive_steps = 0
+            else:
+                self.state = MotionState.WALKING
+        else:
+            self.state = MotionState.STATIONARY
+            self.cadence_hz = 0.0
+
+        # Shift history
+        self.prev_prev_dyn_accel = self.prev_dyn_accel
+        self.prev_dyn_accel = dyn_accel
+        self.last_sample_time_ms = t_ms
+
+        return MotionReading(
+            state=self.state,
+            dyn_accel=dyn_accel,
+            step_cadence_hz=self.cadence_hz if self.state == MotionState.WALKING else 0.0,
+            steps_detected=self.total_steps,
+            timestamp_ms=t_ms,
+            motion_energy=var_energy
+        )
+
+
+class AlertType(enum.IntEnum):
+    """Posture alert escalation types."""
+    NONE = 0
+    BUZZER = 1
+    HAPTIC = 2
+    DUAL = 3
+
+
+@dataclass
+class AlertEvent:
+    """Record of an emitted posture alert event."""
+    timestamp_ms: int
+    alert_type: AlertType
+    posture_state: PostureState
+    dwell_time_ms: int
+    suppressed: bool = False
+    reason: str = ""
+
+
+@dataclass
+class AlertConfig:
+    """Timing and escalation thresholds for posture alerts."""
+    slouch_alert_dwell_ms: int = 1500     # Dwell time required in slouch before alert fires
+    alert_cooldown_ms: int = 3000          # Min interval between repeated alerts (anti-storm)
+    buzzer_freq_hz: int = 2700             # Resonant buzzer frequency
+    buzzer_duration_ms: int = 200          # Tone duration
+    haptic_duration_ms: int = 300          # Vibration pulse duration
+    escalation_dwell_ms: int = 5000        # Escalation from single to DUAL after 5s continuous slouch
+    default_alert_type: AlertType = AlertType.BUZZER
+    enabled: bool = True                   # Master alert enable
+
+
+class ActuatorState:
+    """Internal state tracking of simulated buzzer and haptic feedback."""
+    def __init__(self):
+        self.buzzer_active = False
+        self.buzzer_end_time_ms = 0
+        self.buzzer_freq_hz = 0
+        self.haptic_active = False
+        self.haptic_end_time_ms = 0
+        self.total_buzzer_activations = 0
+        self.total_haptic_activations = 0
+
+
+class ActuatorController:
+    """Simulates hardware GPIO buzzer and haptic vibration motors."""
+
+    def __init__(self, config: Optional[AlertConfig] = None):
+        self.config = config or AlertConfig()
+        self.state = ActuatorState()
+        self.history: List[Dict[str, Any]] = []
+
+    def trigger(self, alert_type: AlertType, timestamp_ms: int) -> None:
+        if alert_type in (AlertType.BUZZER, AlertType.DUAL):
+            self.state.buzzer_active = True
+            self.state.buzzer_end_time_ms = timestamp_ms + self.config.buzzer_duration_ms
+            self.state.buzzer_freq_hz = self.config.buzzer_freq_hz
+            self.state.total_buzzer_activations += 1
+
+        if alert_type in (AlertType.HAPTIC, AlertType.DUAL):
+            self.state.haptic_active = True
+            self.state.haptic_end_time_ms = timestamp_ms + self.config.haptic_duration_ms
+            self.state.total_haptic_activations += 1
+
+        self.history.append({
+            "timestamp_ms": timestamp_ms,
+            "alert_type": alert_type.name,
+            "buzzer_active": self.state.buzzer_active,
+            "haptic_active": self.state.haptic_active
+        })
+
+    def update_timers(self, current_time_ms: int) -> None:
+        if self.state.buzzer_active and current_time_ms >= self.state.buzzer_end_time_ms:
+            self.state.buzzer_active = False
+            self.state.buzzer_freq_hz = 0
+        if self.state.haptic_active and current_time_ms >= self.state.haptic_end_time_ms:
+            self.state.haptic_active = False
+
+
+class PostureAlertManager:
+    """Motion-aware posture alert manager with suppression during walking and cooldowns.
+    
+    Enforces the following safety and UX rules:
+    1. Alerts are only fired when motion_state == STATIONARY and posture is abnormal (SLOUCH/LEAN).
+    2. While WALKING or MOTION_UNCERTAIN, alerts are strictly suppressed.
+    3. Transition to WALKING resets posture alert dwell timers.
+    4. Upon returning to STATIONARY, the user must maintain abnormal posture for full dwell before alerting.
+    5. Anti-alert storm: Once alerted, enforces alert_cooldown_ms before re-alerting unless resolved.
+    6. Escalate to DUAL alert if slouching persists beyond escalation_dwell_ms.
+    7. Neutral posture immediately resolves alert state and re-arms triggers.
+    """
+
+    def __init__(self, alert_config: Optional[AlertConfig] = None, actuator: Optional[ActuatorController] = None):
+        self.config = alert_config or AlertConfig()
+        self.actuator = actuator or ActuatorController(self.config)
+        self.last_alert_time_ms: Optional[int] = None
+        self.current_alert_type = AlertType.NONE
+        self.alert_events: List[AlertEvent] = []
+        self.suppressed_events: List[AlertEvent] = []
+        self.last_motion_state = MotionState.STATIONARY
+        self.stationary_slouch_start_ms: Optional[int] = None
+
+    def reset(self) -> None:
+        self.last_alert_time_ms = None
+        self.current_alert_type = AlertType.NONE
+        self.alert_events.clear()
+        self.suppressed_events.clear()
+        self.last_motion_state = MotionState.STATIONARY
+        self.stationary_slouch_start_ms = None
+
+    def update(
+        self,
+        posture: PostureReading,
+        motion: MotionReading,
+        calibrated: bool = True
+    ) -> Optional[AlertEvent]:
+        t_ms = posture.timestamp_ms
+        self.actuator.update_timers(t_ms)
+
+        # Uncalibrated or master disabled fail-safe
+        if not calibrated or not self.config.enabled or not posture.valid:
+            self.current_alert_type = AlertType.NONE
+            self.stationary_slouch_start_ms = None
+            return None
+
+        # Check motion state transition: walking resets stationary dwell timer
+        if motion.state == MotionState.WALKING:
+            self.stationary_slouch_start_ms = None
+            if self.is_abnormal(posture.state):
+                event = AlertEvent(
+                    timestamp_ms=t_ms,
+                    alert_type=AlertType.NONE,
+                    posture_state=posture.state,
+                    dwell_time_ms=posture.dwell_time_ms,
+                    suppressed=True,
+                    reason="Walking detected: alert suppressed"
+                )
+                self.suppressed_events.append(event)
+            self.last_motion_state = motion.state
+            return None
+
+        if motion.state == MotionState.MOTION_UNCERTAIN:
+            self.stationary_slouch_start_ms = None
+            if self.is_abnormal(posture.state):
+                event = AlertEvent(
+                    timestamp_ms=t_ms,
+                    alert_type=AlertType.NONE,
+                    posture_state=posture.state,
+                    dwell_time_ms=posture.dwell_time_ms,
+                    suppressed=True,
+                    reason="Uncertain motion: alert suppressed"
+                )
+                self.suppressed_events.append(event)
+            self.last_motion_state = motion.state
+            return None
+
+        # Motion is STATIONARY here
+        self.last_motion_state = MotionState.STATIONARY
+
+        if not self.is_abnormal(posture.state):
+            # User is upright/neutral: resolve alert, reset timers
+            self.current_alert_type = AlertType.NONE
+            self.stationary_slouch_start_ms = None
+            return None
+
+        # Abnormal posture while STATIONARY
+        if self.stationary_slouch_start_ms is None:
+            self.stationary_slouch_start_ms = t_ms
+
+        stationary_dwell = t_ms - self.stationary_slouch_start_ms
+
+        # Check if dwell requirement met
+        if stationary_dwell < self.config.slouch_alert_dwell_ms:
+            return None
+
+        # Check anti-storm cooldown
+        if self.last_alert_time_ms is not None:
+            time_since_last_alert = t_ms - self.last_alert_time_ms
+            if time_since_last_alert < self.config.alert_cooldown_ms:
+                return None
+
+        # Determine alert type (escalation if continuous dwell >= escalation_dwell_ms)
+        if stationary_dwell >= self.config.escalation_dwell_ms:
+            firing_type = AlertType.DUAL
+        else:
+            firing_type = self.config.default_alert_type
+
+        # Fire alert
+        self.last_alert_time_ms = t_ms
+        self.current_alert_type = firing_type
+        self.actuator.trigger(firing_type, t_ms)
+
+        event = AlertEvent(
+            timestamp_ms=t_ms,
+            alert_type=firing_type,
+            posture_state=posture.state,
+            dwell_time_ms=stationary_dwell,
+            suppressed=False,
+            reason=f"Stationary {posture.state.name} dwell {stationary_dwell}ms >= {self.config.slouch_alert_dwell_ms}ms"
+        )
+        self.alert_events.append(event)
+        return event
+
+    @staticmethod
+    def is_abnormal(state: PostureState) -> bool:
+        return state in (PostureState.FORWARD_SLOUCH, PostureState.LEFT_LEAN, PostureState.RIGHT_LEAN)
+
 

@@ -17,6 +17,9 @@
 #include "calibration/calibration.h"
 #include "orientation/orientation_estimator.h"
 #include "posture/posture_classifier.h"
+#include "motion/motion_detector.h"
+#include "actuator/actuator_controller.h"
+#include "alert/alert_manager.h"
 #include "ble/ble_service.h"
 
 // Core pipeline modules
@@ -24,6 +27,10 @@ static ImuDriver imu;
 static Calibrator calibrator(CALIBRATION_SAMPLE_COUNT, CALIBRATION_INTERVAL_MS, GravityReferenceAxis::AXIS_Z_POS);
 static OrientationEstimator estimator(COMPLEMENTARY_FILTER_ALPHA_DEFAULT, MountingOrientation::UPRIGHT_BACK);
 static PostureClassifier classifier;
+static MotionDetector motion_detector;
+static SimulatedActuatorHardware actuator_hw;
+static ActuatorController actuator_ctrl(&actuator_hw);
+static PostureAlertManager alert_mgr(&actuator_ctrl);
 static BleServiceManager ble_mgr;
 
 // Timing variables for non-blocking dual-rate schedulers
@@ -34,6 +41,8 @@ static uint32_t sample_counter = 0;
 // Shared latest pipeline state
 static OrientationAngles latest_angles = {0.0f, 0.0f, 0, false};
 static PostureReading latest_posture = {PostureState::UNKNOWN, 0.0f, 0.0f, 0, 0, false};
+static MotionReading latest_motion = {MotionState::STATIONARY, 0.0f, 0.0f, 0, 0, 0.0f};
+static AlertEvent latest_alert_event = {0, AlertType::NONE, PostureState::UNKNOWN, 0, false, ""};
 static bool imu_healthy = false;
 
 void printBanner() {
@@ -161,8 +170,15 @@ void loop() {
         // D. Update posture classification (Hysteresis & Dwell-Time Filter)
         latest_posture = classifier.update(latest_angles);
 
-        // E. Stream CSV telemetry to Serial
-        Serial.printf("%lu,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%s,%lu,%d,%d\n",
+        // E. Day 6: Update walking & motion detector
+        latest_motion = motion_detector.update(calibrated_data);
+
+        // F. Day 6: Motion-aware posture alert manager & actuator control
+        bool is_calibrated = (calibrator.getStatus() == CalibrationStatus::SUCCESS);
+        alert_mgr.update(latest_posture, latest_motion, is_calibrated, &latest_alert_event);
+
+        // G. Stream CSV telemetry to Serial
+        Serial.printf("%lu,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.2f,%.2f,%s,%lu,%d,%d,%d,%d\n",
                       (unsigned long)calibrated_data.timestamp_ms,
                       calibrated_data.ax_mps2,
                       calibrated_data.ay_mps2,
@@ -174,16 +190,20 @@ void loop() {
                       latest_posture.roll_deg,
                       PostureClassifier::stateToString(latest_posture.state),
                       (unsigned long)latest_posture.dwell_time_ms,
+                      static_cast<int>(latest_motion.state),
+                      static_cast<int>(alert_mgr.getCurrentAlertType()),
                       ble_mgr.isClientConnected() ? 1 : 0,
                       latest_posture.valid ? 1 : 0);
 
-        // F. Deterministic fault recovery
+        // H. Deterministic fault recovery
         if (status == ImuStatus::ERR_DISCONNECTED) {
             if (sample_counter % (50 * 2) == 0) {
                 Serial.println(F("[FAULT] Sensor disconnected. Attempting I2C recovery..."));
                 imu.init();
                 estimator.reset();
                 classifier.reset();
+                motion_detector.reset();
+                alert_mgr.reset();
             }
         }
     }

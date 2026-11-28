@@ -37,25 +37,41 @@ from imu_pipeline import (
     PostureState,
     PostureConfig,
     PostureClassifier,
-    BlePayloadCodec
+    BlePayloadCodec,
+    MotionState,
+    MotionConfig,
+    MotionDetector,
+    AlertType,
+    AlertConfig,
+    ActuatorController,
+    PostureAlertManager
 )
 
 
 def apply_pipeline_to_dataframe(df: pd.DataFrame,
                                 alpha: float = 0.96,
                                 config: PostureConfig = None) -> pd.DataFrame:
-    """Passes raw/scaled sensor dataframe through OrientationEstimator and PostureClassifier.
+    """Passes raw/scaled sensor dataframe through OrientationEstimator, PostureClassifier,
+    MotionDetector, and PostureAlertManager.
     
     Computes real-time estimated pitch, roll, classified posture, dwell time,
-    and validates 14-byte BLE payload encoding/decoding roundtrip.
+    motion state, alert type, and actuator activations.
     """
     estimator = OrientationEstimator(alpha=alpha, orientation=MountingOrientation.UPRIGHT_BACK)
     classifier = PostureClassifier(config=config)
+    motion_detector = MotionDetector()
+    actuator = ActuatorController()
+    alert_mgr = PostureAlertManager(actuator=actuator)
 
     pitches = []
     rolls = []
     postures = []
     dwells = []
+    motion_states = []
+    cadences = []
+    alert_types = []
+    buzzer_states = []
+    haptic_states = []
     ble_valid_encodes = []
 
     for idx, row in df.iterrows():
@@ -74,13 +90,20 @@ def apply_pipeline_to_dataframe(df: pd.DataFrame,
 
         angles = estimator.update(sample)
         reading = classifier.update(angles)
+        motion_reading = motion_detector.update(sample)
+        alert_event = alert_mgr.update(reading, motion_reading, calibrated=True)
 
         pitches.append(round(reading.pitch_deg, 2))
         rolls.append(round(reading.roll_deg, 2))
         postures.append(PostureClassifier.state_to_string(reading.state))
         dwells.append(int(reading.dwell_time_ms))
+        motion_states.append(motion_reading.state.name)
+        cadences.append(round(motion_reading.step_cadence_hz, 2))
+        alert_types.append(alert_mgr.current_alert_type.name)
+        buzzer_states.append(1 if actuator.state.buzzer_active else 0)
+        haptic_states.append(1 if actuator.state.haptic_active else 0)
 
-        # Test BLE packet encoding & decoding
+        # Test BLE packet encoding & decoding (14-byte Day 5 backward compatibility)
         pkt = BlePayloadCodec.encode_telemetry(
             timestamp_ms=sample.timestamp_ms,
             pitch_deg=reading.pitch_deg,
@@ -97,6 +120,11 @@ def apply_pipeline_to_dataframe(df: pd.DataFrame,
     df['estimated_roll_deg'] = rolls
     df['classified_posture'] = postures
     df['dwell_time_ms'] = dwells
+    df['motion_state'] = motion_states
+    df['step_cadence_hz'] = cadences
+    df['alert_type'] = alert_types
+    df['buzzer_active'] = buzzer_states
+    df['haptic_active'] = haptic_states
     df['ble_pkt_valid'] = ble_valid_encodes
     return df
 
@@ -415,6 +443,14 @@ def generate_comprehensive_session(duration_s: float = 45.0,
     gx[mask] += np.random.normal(0, 0.12, np.sum(mask))
     gy[mask] += np.random.normal(0, 0.12, np.sum(mask))
     gz[mask] += np.random.normal(0, 0.12, np.sum(mask))
+
+    # Add realistic walking step acceleration impulses during RAPID_DYNAMIC_MOVEMENT (walking burst)
+    for i, curr_t in enumerate(t):
+        if 36.0 <= curr_t < 38.0:
+            # Walking cadence ~2 Hz (0.5s step interval) with vertical acceleration peaks
+            step_phase = 2.0 * np.pi * 2.0 * (curr_t - 36.0)
+            step_impulse = 2.2 * np.maximum(0.0, np.sin(step_phase))
+            ay[i] += step_impulse
 
     temp_c = np.where(valid == 1, 28.0 + np.random.normal(0, 0.05, n_samples), -999.0)
 

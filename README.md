@@ -1,13 +1,13 @@
 # ESP32 IMU BLE Posture Tracker
 
 [![Firmware Architecture](https://img.shields.io/badge/Architecture-PlatformIO%20%2F%20ESP32-blue.svg)](#firmware-architecture)
-[![Test Suite](https://img.shields.io/badge/Tests-46%20Passed-brightgreen.svg)](#testing-instructions)
-[![Phase](https://img.shields.io/badge/Phase%202-Day%205%20Completed-success.svg)](#current-implementation-status)
+[![Test Suite](https://img.shields.io/badge/Tests-75%20Passed-brightgreen.svg)](#testing-instructions)
+[![Phase](https://img.shields.io/badge/Phase%203-Day%206%20Completed-success.svg)](#current-implementation-status)
 [![Simulation Status](https://img.shields.io/badge/Simulation-Verified%20(Synthetic)-orange.svg)](#simulation-instructions)
 
-An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, and stream real-time biofeedback over Bluetooth Low Energy (BLE).
+An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, detect walking steps, suppress motion artifacts, and generate simulated haptic/buzzer alerts while streaming real-time biofeedback over Bluetooth Low Energy (BLE).
 
-This repository forms **Day 5** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
+This repository forms **Day 6** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
 
 ---
 
@@ -51,7 +51,13 @@ This project delivers an open-source, mathematically rigorous, low-power embedde
   - Hysteresis-based posture classification state machine with dwell-time persistence filtering (`NEUTRAL`, `FORWARD_SLOUCH`, `LEFT_LEAN`, `RIGHT_LEAN`, `UNKNOWN`).
   - ESP32 BLE GATT Server with custom UUIDs, non-blocking 10 Hz telemetry notifications (14-byte packed binary payload), and read/notify device status (6-byte packed binary payload).
   - Python host verification suite and realistic synthetic datasets with 100% test pass rate (46/46 tests).
-- **Phase 3 (Day 6 - Planned):** Edge filtering, step/walking rejection, and local haptic/buzzer feedback.
+- **Phase 3 (Day 6 - Completed):**
+  - Walking and step detection engine (1.0 - 3.0 Hz cadence, 330 - 1200 ms interval) utilizing upper thoracic spinal dynamic acceleration.
+  - Motion-aware posture alert manager with walking suppression and erratic motion rejection.
+  - Fresh dwell-time enforcement upon returning to stationary posture before alerting.
+  - Resonant piezo buzzer (2700 Hz, 200 ms) and haptic vibration (300 ms) feedback simulation with escalation to DUAL alerts.
+  - Anti-alert storm cooldown (3000 ms) and neutral posture re-arming.
+  - Complete 75/75 passing test suite covering all 13 required scenarios.
 - **Phase 4 (Day 7 - Planned):** Mobile app telemetry consumer / dashboard and low-power sleep profiling.
 
 ---

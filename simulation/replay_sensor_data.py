@@ -32,7 +32,13 @@ from imu_pipeline import (
     OrientationEstimator,
     PostureClassifier,
     PostureState,
-    BlePayloadCodec
+    BlePayloadCodec,
+    MotionState,
+    MotionDetector,
+    AlertType,
+    AlertConfig,
+    ActuatorController,
+    PostureAlertManager
 )
 
 
@@ -54,6 +60,9 @@ def run_pipeline_replay(csv_path: Path,
     pipeline = ImuDataPipeline(target_rate_hz=50, disconnect_threshold=5)
     estimator = OrientationEstimator(alpha=0.96, orientation=MountingOrientation.UPRIGHT_BACK)
     classifier = PostureClassifier()
+    motion_detector = MotionDetector()
+    actuator = ActuatorController()
+    alert_mgr = PostureAlertManager(actuator=actuator)
 
     samples = []
     for _, row in df.iterrows():
@@ -106,6 +115,8 @@ def run_pipeline_replay(csv_path: Path,
             cal = calibrator.apply(sample)
             angles = estimator.update(cal)
             reading = classifier.update(angles)
+            motion = motion_detector.update(cal)
+            alert = alert_mgr.update(reading, motion, calibrated=(cal_status == CalibrationStatus.SUCCESS))
 
             pitch_angles.append(reading.pitch_deg)
             roll_angles.append(reading.roll_deg)

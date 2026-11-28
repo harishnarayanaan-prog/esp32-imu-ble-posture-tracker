@@ -138,7 +138,7 @@ PostureReading PostureClassifier::update(const OrientationAngles& angles) {
         if (candidate_duration >= _config.dwell_time_ms) {
             // Candidate sustained long enough: official state transition
             _active_state = _candidate_state;
-            _state_entry_time_ms = angles.timestamp_ms;
+            _state_entry_time_ms = _candidate_start_time_ms;
         }
     } else {
         // Candidate matches active state: reset candidate
