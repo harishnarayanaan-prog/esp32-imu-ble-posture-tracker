@@ -1,13 +1,13 @@
 # ESP32 IMU BLE Posture Tracker
 
 [![Firmware Architecture](https://img.shields.io/badge/Architecture-PlatformIO%20%2F%20ESP32-blue.svg)](#firmware-architecture)
-[![Test Suite](https://img.shields.io/badge/Tests-75%20Passed-brightgreen.svg)](#testing-instructions)
-[![Phase](https://img.shields.io/badge/Phase%203-Day%206%20Completed-success.svg)](#current-implementation-status)
+[![Test Suite](https://img.shields.io/badge/Tests-86%20Passed-brightgreen.svg)](#testing-instructions)
+[![Phase](https://img.shields.io/badge/Phase%204-Day%207%20Completed-success.svg)](#current-implementation-status)
 [![Simulation Status](https://img.shields.io/badge/Simulation-Verified%20(Synthetic)-orange.svg)](#simulation-instructions)
 
-An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, detect walking steps, suppress motion artifacts, and generate simulated haptic/buzzer alerts while streaming real-time biofeedback over Bluetooth Low Energy (BLE).
+An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, detect walking steps, suppress motion artifacts, simulate biofeedback alerts, and visualize real-time telemetry over a modern React + TypeScript dashboard and FastAPI WebSocket backend.
 
-This repository forms **Day 6** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
+This repository forms **Day 7** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
 
 ---
 
@@ -58,7 +58,14 @@ This project delivers an open-source, mathematically rigorous, low-power embedde
   - Resonant piezo buzzer (2700 Hz, 200 ms) and haptic vibration (300 ms) feedback simulation with escalation to DUAL alerts.
   - Anti-alert storm cooldown (3000 ms) and neutral posture re-arming.
   - Complete 75/75 passing test suite covering all 13 required scenarios.
-- **Phase 4 (Day 7 - Planned):** Mobile app telemetry consumer / dashboard and low-power sleep profiling.
+- **Phase 4 (Day 7 - Completed):**
+  - Production-ready FastAPI backend with REST endpoints and `/ws/telemetry` WebSocket broadcaster.
+  - Interactive React 19 + TypeScript dashboard (Vite + Tailwind CSS + Recharts + Lucide Icons).
+  - Deterministic 50 Hz physics simulation engine supporting 12 real-time test scenarios.
+  - Real-time live biofeedback actuator visualization for Buzzer, Haptic, and DUAL alerts.
+  - Authentic 14-byte BLE payload decoding and 6-byte status compatibility.
+  - Full automated test suite expanded to 86 passed tests with 0 failures and 0 skips.
+- **Phase 5 (Day 8 - Planned):** Mobile app telemetry consumer / dashboard and low-power sleep profiling.
 
 ---
 
