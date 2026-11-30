@@ -100,6 +100,54 @@ class SimulationControlRequest(BaseModel):
     update_rate_hz: Optional[float] = 10.0
 
 
+# ==============================================================================
+# Day 8: Power Profiling Schemas
+# ==============================================================================
+
+class PowerStateBreakdownItem(BaseModel):
+    state: str
+    duty_cycle_pct: float
+    duration_hours: float
+    current_mA: float
+    energy_mAh: float
+    energy_mWh: float
+    description: str
+
+
+class PowerReportModel(BaseModel):
+    profile_id: str
+    profile_name: str
+    simulation_duration_hours: float
+    battery_capacity_mAh: float
+    usable_capacity_factor: float
+    usable_capacity_mAh: float
+    supply_voltage_V: float
+    average_current_mA: float
+    total_energy_mAh: float
+    total_energy_mWh: float
+    estimated_battery_life_hours: float
+    estimated_battery_life_days: float
+    state_breakdown: List[PowerStateBreakdownItem]
+    is_simulated: bool = True
+    notice: str = "SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
+
+
+class PowerProfileChangeRequest(BaseModel):
+    profile_id: str = Field(..., description="Identifier of operating profile to activate")
+    duration_hours: Optional[float] = Field(default=24.0, ge=0.1, le=720.0)
+
+
+class PowerStatusModel(BaseModel):
+    current_state: str
+    active_profile_id: str
+    active_profile_name: str
+    average_current_mA: float
+    estimated_battery_life_hours: float
+    battery_capacity_mAh: float
+    is_simulated: bool = True
+    notice: str = "SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
+
+
 class SystemConfigModel(BaseModel):
     sensor_sample_rate_hz: int = 50
     dashboard_update_rate_hz: int = 10

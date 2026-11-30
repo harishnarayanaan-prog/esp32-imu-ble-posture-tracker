@@ -16,6 +16,7 @@ from dashboard.backend.models.telemetry import (
 )
 from dashboard.backend.services.simulation_service import SimulationEngine, SCENARIOS_DESC
 from dashboard.backend.services.alert_history import AlertHistoryManager
+from simulation.power_profiler import PowerProfiler, STANDARD_PROFILES, PowerState, PowerReport
 
 logger = logging.getLogger("telemetry_service")
 
@@ -58,6 +59,7 @@ class TelemetryService:
         self.ws_manager = WebSocketConnectionManager()
         self.alert_history = AlertHistoryManager()
         self.simulator = SimulationEngine(alert_history=self.alert_history)
+        self.power_profiler = PowerProfiler()
 
         self.active_source: TelemetrySource = TelemetrySource.SIMULATION
         self.is_streaming = False

@@ -56,3 +56,39 @@ export interface AlertRecord {
 export interface ScenariosMap {
   [id: string]: string;
 }
+
+export interface PowerStateBreakdown {
+  state: string;
+  duty_cycle_pct: number;
+  duration_hours: number;
+  current_mA: number;
+  energy_mAh: number;
+  energy_mWh: number;
+  description: string;
+}
+
+export interface PowerReport {
+  profile_id: string;
+  profile_name: string;
+  simulation_duration_hours: number;
+  battery_capacity_mAh: number;
+  usable_capacity_factor: number;
+  usable_capacity_mAh: number;
+  supply_voltage_V: number;
+  average_current_mA: number;
+  total_energy_mAh: number;
+  total_energy_mWh: number;
+  estimated_battery_life_hours: number;
+  estimated_battery_life_days: number;
+  state_breakdown: PowerStateBreakdown[];
+  is_simulated: boolean;
+  notice: string;
+}
+
+export interface PowerProfileSummary {
+  profile_id: string;
+  name: string;
+  description: string;
+  state_duty_cycles: Record<string, number>;
+}
+

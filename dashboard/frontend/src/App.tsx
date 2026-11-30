@@ -13,7 +13,9 @@ import {
   Vibrate,
   Wifi,
   WifiOff,
-  ShieldAlert
+  ShieldAlert,
+  Battery,
+  Download
 } from 'lucide-react';
 import {
   LineChart,
@@ -29,7 +31,9 @@ import type {
   AlertRecord,
   ScenariosMap,
   PostureState,
-  MotionState
+  MotionState,
+  PowerReport,
+  PowerProfileSummary
 } from './types';
 
 const API_BASE = 'http://localhost:8000';
@@ -44,6 +48,11 @@ export const App: React.FC = () => {
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(true);
   const [staleWarning, setStaleWarning] = useState<boolean>(false);
+
+  // Day 8: Power profiling states
+  const [powerReport, setPowerReport] = useState<PowerReport | null>(null);
+  const [powerProfiles, setPowerProfiles] = useState<Record<string, PowerProfileSummary>>({});
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('continuous_streaming');
 
   const wsRef = useRef<WebSocket | null>(null);
   const lastPacketTimeRef = useRef<number>(Date.now());
@@ -62,6 +71,20 @@ export const App: React.FC = () => {
       .then((res) => res.json())
       .then((data) => setAlerts(data || []))
       .catch((err) => console.error('Failed to load alerts:', err));
+
+    // Day 8: Fetch initial power profiles and report
+    fetch(`${API_BASE}/api/power/profiles`)
+      .then((res) => res.json())
+      .then((data) => {
+        setPowerProfiles(data.profiles || {});
+        if (data.active_profile_id) setSelectedProfileId(data.active_profile_id);
+      })
+      .catch((err) => console.error('Failed to load power profiles:', err));
+
+    fetch(`${API_BASE}/api/power/report`)
+      .then((res) => res.json())
+      .then((data) => setPowerReport(data))
+      .catch((err) => console.error('Failed to load power report:', err));
   }, []);
 
   // WebSocket connection & lifecycle management
@@ -171,6 +194,32 @@ export const App: React.FC = () => {
     } catch (e) {
       console.error(e);
     }
+  };
+
+  const handlePowerProfileChange = async (profileId: string) => {
+    try {
+      setSelectedProfileId(profileId);
+      const res = await fetch(`${API_BASE}/api/power/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile_id: profileId, duration_hours: 24.0 })
+      });
+      const data = await res.json();
+      if (data.report) setPowerReport(data.report);
+    } catch (e) {
+      console.error('Failed to change power profile:', e);
+    }
+  };
+
+  const exportPowerReportJson = () => {
+    if (!powerReport) return;
+    const blob = new Blob([JSON.stringify(powerReport, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `power_report_${powerReport.profile_id}_24h.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   // Visual helper colors and labels
@@ -567,6 +616,118 @@ export const App: React.FC = () => {
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* 5. Day 8: Low-Power Profiling & Battery Life Estimation Section */}
+      <div className="mt-6 p-5 rounded-2xl bg-slate-900/70 border border-slate-800">
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between pb-4 border-b border-slate-800 gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Battery className="w-5 h-5 text-amber-400" />
+              <h2 className="text-base font-bold text-white">Low-Power Profiling & Battery Life Analysis</h2>
+              <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                Day 8
+              </span>
+            </div>
+            <p className="text-xs text-amber-400/90 font-mono mt-1">
+              SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={exportPowerReportJson}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition"
+            >
+              <Download className="w-3.5 h-3.5" /> Export JSON
+            </button>
+          </div>
+        </div>
+
+        {/* Profile Selector Tabs */}
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2 mt-4">
+          {Object.entries(powerProfiles).map(([id, p]) => (
+            <button
+              key={id}
+              onClick={() => handlePowerProfileChange(id)}
+              className={`p-2.5 rounded-xl border text-left transition flex flex-col justify-between ${
+                selectedProfileId === id
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200 font-semibold'
+                  : 'bg-slate-950/40 border-slate-800 text-slate-400 hover:bg-slate-800/40'
+              }`}
+            >
+              <span className="text-xs font-bold truncate">{p.name}</span>
+              <span className="text-[10px] text-slate-500 mt-1 truncate">{p.description}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Profile Metrics Summary Cards */}
+        {powerReport && (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4">
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+              <span className="text-[11px] text-slate-400 uppercase font-semibold">Average Current</span>
+              <div className="text-2xl font-bold text-amber-400 my-1">
+                {powerReport.average_current_mA} <span className="text-xs font-normal text-slate-400">mA</span>
+              </div>
+              <span className="text-[10px] text-slate-500">Supply: 3.3V</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+              <span className="text-[11px] text-slate-400 uppercase font-semibold">24h Energy Consumed</span>
+              <div className="text-2xl font-bold text-cyan-400 my-1">
+                {powerReport.total_energy_mAh} <span className="text-xs font-normal text-slate-400">mAh</span>
+              </div>
+              <span className="text-[10px] text-slate-500">{powerReport.total_energy_mWh} mWh</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+              <span className="text-[11px] text-slate-400 uppercase font-semibold">Estimated Battery Life</span>
+              <div className="text-2xl font-bold text-emerald-400 my-1">
+                {powerReport.estimated_battery_life_hours} <span className="text-xs font-normal text-slate-400">hrs</span>
+              </div>
+              <span className="text-[10px] text-slate-500">
+                (~{powerReport.estimated_battery_life_days} days on 350mAh LiPo)
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+              <span className="text-[11px] text-slate-400 uppercase font-semibold">Usable Capacity</span>
+              <div className="text-2xl font-bold text-indigo-400 my-1">
+                {powerReport.usable_capacity_mAh} <span className="text-xs font-normal text-slate-400">mAh</span>
+              </div>
+              <span className="text-[10px] text-slate-500">85% of 350mAh nominal</span>
+            </div>
+          </div>
+        )}
+
+        {/* State Breakdown Table */}
+        {powerReport && powerReport.state_breakdown && (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400">
+                  <th className="pb-2">Power State</th>
+                  <th className="pb-2">Duty Cycle</th>
+                  <th className="pb-2">Active Current (mA)</th>
+                  <th className="pb-2">Energy (mAh / 24h)</th>
+                  <th className="pb-2">State Description</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/40">
+                {powerReport.state_breakdown.map((item, idx) => (
+                  <tr key={idx} className="text-slate-300">
+                    <td className="py-2 font-bold text-amber-300">{item.state}</td>
+                    <td className="py-2">{item.duty_cycle_pct}%</td>
+                    <td className="py-2">{item.current_mA} mA</td>
+                    <td className="py-2">{item.energy_mAh} mAh</td>
+                    <td className="py-2 text-slate-400">{item.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

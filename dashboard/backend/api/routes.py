@@ -9,10 +9,14 @@ from dashboard.backend.models.telemetry import (
     AlertRecordModel,
     ScenarioChangeRequest,
     SimulationControlRequest,
-    SystemConfigModel
+    SystemConfigModel,
+    PowerStatusModel,
+    PowerReportModel,
+    PowerProfileChangeRequest
 )
 from dashboard.backend.services.telemetry_service import telemetry_service
 from dashboard.backend.services.simulation_service import SCENARIOS_DESC
+from simulation.power_profiler import STANDARD_PROFILES
 
 router = APIRouter()
 
@@ -106,3 +110,97 @@ async def get_simulation_scenarios():
 async def get_system_config():
     """Returns hardware thresholds, BLE packet sizes, and filter parameters."""
     return telemetry_service.config
+
+
+# ==============================================================================
+# Day 8: Power Profiling REST Endpoints
+# ==============================================================================
+
+@router.get("/power/status", response_model=PowerStatusModel)
+async def get_power_status():
+    """Returns the current simulated power state and active profile summary."""
+    profiler = telemetry_service.power_profiler
+    active_prof = STANDARD_PROFILES.get(profiler.active_profile_id, list(STANDARD_PROFILES.values())[0])
+    report = profiler.calculate_profile_report(active_prof, duration_hours=24.0)
+
+    return PowerStatusModel(
+        current_state=profiler.current_state.value,
+        active_profile_id=profiler.active_profile_id,
+        active_profile_name=active_prof.name,
+        average_current_mA=report.average_current_mA,
+        estimated_battery_life_hours=report.estimated_battery_life_hours,
+        battery_capacity_mAh=profiler.battery_capacity_mAh,
+        is_simulated=True,
+        notice="SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
+    )
+
+
+@router.get("/power/profiles")
+async def get_power_profiles():
+    """Returns all 5 standard operating profiles and their state duty cycles."""
+    return {
+        "active_profile_id": telemetry_service.power_profiler.active_profile_id,
+        "profiles": {
+            pid: {
+                "profile_id": p.profile_id,
+                "name": p.name,
+                "description": p.description,
+                "state_duty_cycles": {s.value: v for s, v in p.state_duty_cycles.items()}
+            }
+            for pid, p in STANDARD_PROFILES.items()
+        }
+    }
+
+
+@router.get("/power/report", response_model=PowerReportModel)
+async def get_power_report(
+    profile_id: Optional[str] = Query(default=None),
+    duration_hours: float = Query(default=24.0, ge=0.1, le=720.0)
+):
+    """Calculates detailed analytical energy consumption and battery life."""
+    profiler = telemetry_service.power_profiler
+    target_id = profile_id or profiler.active_profile_id
+
+    if target_id not in STANDARD_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown profile ID '{target_id}'. Available: {list(STANDARD_PROFILES.keys())}"
+        )
+
+    profile = STANDARD_PROFILES[target_id]
+    report = profiler.calculate_profile_report(profile, duration_hours=duration_hours)
+    return report
+
+
+@router.get("/power/comparison")
+async def get_power_comparison(duration_hours: float = Query(default=24.0, ge=0.1, le=720.0)):
+    """Returns a comparative report across all 5 operating profiles for identical duration."""
+    profiler = telemetry_service.power_profiler
+    reports = profiler.compare_all_profiles(duration_hours=duration_hours)
+    return {
+        "duration_hours": duration_hours,
+        "battery_capacity_mAh": profiler.battery_capacity_mAh,
+        "reports": reports
+    }
+
+
+@router.post("/power/profile")
+async def set_power_profile(req: PowerProfileChangeRequest):
+    """Switches the active power operating profile."""
+    if req.profile_id not in STANDARD_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown profile ID '{req.profile_id}'. Available: {list(STANDARD_PROFILES.keys())}"
+        )
+
+    telemetry_service.power_profiler.active_profile_id = req.profile_id
+    profile = STANDARD_PROFILES[req.profile_id]
+    report = telemetry_service.power_profiler.calculate_profile_report(profile, duration_hours=req.duration_hours or 24.0)
+
+    return {
+        "status": "success",
+        "active_profile_id": req.profile_id,
+        "profile_name": profile.name,
+        "report": report
+    }
+

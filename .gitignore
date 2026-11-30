@@ -32,6 +32,16 @@ htmlcov/
 *.swp
 *.swo
 
+# Node & Web Frontend
+node_modules/
+.npm/
+
+# Android & Mobile
+.gradle/
+captures/
+*.apk
+*.aab
+
 # OS Artifacts
 Thumbs.db
 Desktop.ini

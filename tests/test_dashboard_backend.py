@@ -20,7 +20,9 @@ from dashboard.backend.models.telemetry import (
     MotionStateEnum,
     AlertTypeEnum,
     ScenarioChangeRequest,
-    SimulationControlRequest
+    SimulationControlRequest,
+    PowerProfileChangeRequest,
+    PowerStatusModel
 )
 from dashboard.backend.api.routes import (
     get_health,
@@ -30,8 +32,14 @@ from dashboard.backend.api.routes import (
     get_alerts,
     get_system_config,
     get_simulation_scenarios,
-    change_simulation_scenario
+    change_simulation_scenario,
+    get_power_status,
+    get_power_profiles,
+    get_power_report,
+    get_power_comparison,
+    set_power_profile
 )
+import asyncio
 from simulation.imu_pipeline import BlePayloadCodec, PostureState, CalibrationStatus
 
 
@@ -152,3 +160,98 @@ def test_bounded_history_ring_buffer():
         telemetry_service.simulator.step()
 
     assert len(telemetry_service.simulator.history_buffer) <= 500
+
+
+def test_power_status_logic():
+    """Validates power status model generation from active telemetry service profiler."""
+    from simulation.power_profiler import STANDARD_PROFILES
+    profiler = telemetry_service.power_profiler
+    active_prof = STANDARD_PROFILES[profiler.active_profile_id]
+    report = profiler.calculate_profile_report(active_prof, duration_hours=24.0)
+
+    status_model = PowerStatusModel(
+        current_state=profiler.current_state.value,
+        active_profile_id=profiler.active_profile_id,
+        active_profile_name=active_prof.name,
+        average_current_mA=report.average_current_mA,
+        estimated_battery_life_hours=report.estimated_battery_life_hours,
+        battery_capacity_mAh=profiler.battery_capacity_mAh,
+        is_simulated=True,
+        notice="SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
+    )
+
+    assert status_model.is_simulated is True
+    assert "NOT PHYSICAL CURRENT MEASUREMENTS" in status_model.notice
+    assert status_model.battery_capacity_mAh == 350.0
+    assert status_model.average_current_mA > 0.0
+    assert status_model.estimated_battery_life_hours > 0.0
+
+
+def test_power_profiles_listing():
+    """Validates that all 5 standard operating profiles are registered with duty cycles."""
+    from simulation.power_profiler import STANDARD_PROFILES
+    assert len(STANDARD_PROFILES) == 5
+    assert "continuous_streaming" in STANDARD_PROFILES
+    assert "ble_connected_reduced" in STANDARD_PROFILES
+    assert "intermittent_sensor_sampling" in STANDARD_PROFILES
+    assert "advertising_periodic_wakeup" in STANDARD_PROFILES
+    assert "deep_sleep_dominated" in STANDARD_PROFILES
+
+    for pid, prof in STANDARD_PROFILES.items():
+        assert prof.profile_id == pid
+        assert len(prof.name) > 0
+        assert sum(prof.state_duty_cycles.values()) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_power_report_calculation_and_validation():
+    """Validates analytical report calculation across operating profiles."""
+    from simulation.power_profiler import STANDARD_PROFILES
+    profiler = telemetry_service.power_profiler
+
+    # Test deep sleep dominated
+    prof = STANDARD_PROFILES["deep_sleep_dominated"]
+    report = profiler.calculate_profile_report(prof, duration_hours=24.0)
+    assert report.profile_id == "deep_sleep_dominated"
+    assert report.simulation_duration_hours == 24.0
+    assert report.is_simulated is True
+    assert len(report.state_breakdown) > 0
+    assert report.estimated_battery_life_hours > 50.0
+
+    # Test continuous streaming
+    prof_cont = STANDARD_PROFILES["continuous_streaming"]
+    report_cont = profiler.calculate_profile_report(prof_cont, duration_hours=24.0)
+    assert report_cont.average_current_mA > report.average_current_mA
+    assert report_cont.estimated_battery_life_hours < report.estimated_battery_life_hours
+
+
+def test_power_comparison_reports():
+    """Validates comparative power profiling across all 5 profiles for identical 24h duration."""
+    profiler = telemetry_service.power_profiler
+    reports = profiler.compare_all_profiles(duration_hours=24.0)
+    assert len(reports) == 5
+
+    pids = [r.profile_id for r in reports]
+    assert "continuous_streaming" in pids
+    assert "deep_sleep_dominated" in pids
+
+    # Deep sleep should yield lowest average current and highest longevity
+    curr_dict = {r.profile_id: r.average_current_mA for r in reports}
+    assert curr_dict["continuous_streaming"] > curr_dict["ble_connected_reduced"]
+    assert curr_dict["ble_connected_reduced"] > curr_dict["intermittent_sensor_sampling"]
+    assert curr_dict["intermittent_sensor_sampling"] > curr_dict["deep_sleep_dominated"]
+
+
+def test_power_profile_switching():
+    """Validates switching active power profile in telemetry service profiler."""
+    from simulation.power_profiler import STANDARD_PROFILES
+    req = PowerProfileChangeRequest(profile_id="intermittent_sensor_sampling", duration_hours=24.0)
+    assert req.profile_id in STANDARD_PROFILES
+
+    telemetry_service.power_profiler.active_profile_id = req.profile_id
+    assert telemetry_service.power_profiler.active_profile_id == "intermittent_sensor_sampling"
+
+    # Reset back to continuous_streaming
+    telemetry_service.power_profiler.active_profile_id = "continuous_streaming"
+    assert telemetry_service.power_profiler.active_profile_id == "continuous_streaming"
+
+

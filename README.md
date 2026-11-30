@@ -1,13 +1,13 @@
 # ESP32 IMU BLE Posture Tracker
 
 [![Firmware Architecture](https://img.shields.io/badge/Architecture-PlatformIO%20%2F%20ESP32-blue.svg)](#firmware-architecture)
-[![Test Suite](https://img.shields.io/badge/Tests-86%20Passed-brightgreen.svg)](#testing-instructions)
-[![Phase](https://img.shields.io/badge/Phase%204-Day%207%20Completed-success.svg)](#current-implementation-status)
+[![Test Suite](https://img.shields.io/badge/Tests-97%20Passed-brightgreen.svg)](#testing-instructions)
+[![Phase](https://img.shields.io/badge/Phase%205-Day%208%20Completed-success.svg)](#current-implementation-status)
 [![Simulation Status](https://img.shields.io/badge/Simulation-Verified%20(Synthetic)-orange.svg)](#simulation-instructions)
 
-An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, detect walking steps, suppress motion artifacts, simulate biofeedback alerts, and visualize real-time telemetry over a modern React + TypeScript dashboard and FastAPI WebSocket backend.
+An industrial-grade, embedded wearable telemetry platform engineered on the **ESP32 DevKit** and **InvenSense MPU6050 6-DoF Inertial Measurement Unit (IMU)** to quantify spinal inclination, monitor ergonomic thoracic posture, detect walking steps, suppress motion artifacts, simulate biofeedback alerts, stream real-time telemetry to an Android mobile client, visualize live sensor data over a React + TypeScript dashboard with FastAPI WebSocket backend, and analytically profile wearable battery longevity.
 
-This repository forms **Day 7** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
+This repository forms **Day 8** of the *21-Day Embedded & IoT Systems Engineering Portfolio Plan*.
 
 ---
 
@@ -65,7 +65,14 @@ This project delivers an open-source, mathematically rigorous, low-power embedde
   - Real-time live biofeedback actuator visualization for Buzzer, Haptic, and DUAL alerts.
   - Authentic 14-byte BLE payload decoding and 6-byte status compatibility.
   - Full automated test suite expanded to 86 passed tests with 0 failures and 0 skips.
-- **Phase 5 (Day 8 - Planned):** Mobile app telemetry consumer / dashboard and low-power sleep profiling.
+- **Phase 5 (Day 8 - Completed):**
+  - Native Android Jetpack Compose mobile client (`mobile/android/`) with Dual-Mode operation (Simulation WebSocket and Real BLE GATT Client).
+  - Byte-accurate `BleProtocolCodec` parsing the 14-byte telemetry and 6-byte device status packets.
+  - 7-state analytical low-power profiling engine (`simulation/power_profiler.py`) modelling operating current, energy, and battery longevity.
+  - 5 standard operating profiles (`continuous_streaming`, `ble_connected_reduced`, `intermittent_sensor_sampling`, `advertising_periodic_wakeup`, `deep_sleep_dominated`).
+  - FastAPI power REST endpoints (`/api/power/status`, `/api/power/profiles`, `/api/power/report`, `/api/power/comparison`, `/api/power/profile`).
+  - Web dashboard low-power profiling monitor with dynamic profile switching, duty cycle breakdown, and JSON export.
+  - Automated test suite expanded to 97 passed tests with 100% pass rate.
 
 ---
 
@@ -328,14 +335,20 @@ Set-Location 'D:\Projects\Wearable-Sensor-Platform\esp32-imu-ble-posture-tracker
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-### Test Coverage Summary (46 Tests, 100% Pass)
-- `tests/test_orientation_estimator.py` (10 tests): Neutral posture, positive/negative pitch, positive/negative roll, gyro integration, accel correction, irregular $dt$, gap timeouts, NaN rejection, disconnection recovery, angle clamping.
-- `tests/test_posture_classifier.py` (7 tests): Startup UNKNOWN, neutral sway, slouch entry/exit hysteresis, lateral lean hysteresis, small movement rejection, invalid sample handling.
+### Test Coverage Summary (97 Tests, 100% Pass)
+- `tests/test_actuator_simulation.py` (3 tests): Buzzer pulse expiry, haptic pulse expiry, dual alert simultaneous activation.
 - `tests/test_ble_protocol.py` (7 tests): 14-byte telemetry encoding/decoding, 6-byte status encoding/decoding, version checks, timestamp preservation, centidegree roundtrip, truncated payload rejection, boundary values.
+- `tests/test_dashboard_backend.py` (16 tests): Health check, device status, telemetry latest/history endpoints, alert feeds, system config, 12 scenario executions, 14-byte payload mapping, bounded ring buffer, power status, standard profiles listing, analytical power report, profile comparison, and dynamic profile switching.
+- `tests/test_data_pipeline.py` (6 tests): Monotonicity, sample rate adherence, sensor disconnection handling, deterministic synthetic data, end-to-end pipeline.
 - `tests/test_end_to_end_pipeline.py` (3 tests): Multi-stage session transitions, disconnection recovery, BLE streaming consistency.
-- `tests/test_data_pipeline.py` (6 tests): Monotonicity, sample rate adherence, fault counters.
-- `tests/test_imu_calibration.py` (8 tests): Welford single-pass algorithm, motion rejection, gravity axis alignment.
-- `tests/test_sensor_validation.py` (5 tests): Sensitivity scalers, range conversions, saturation limits.
+- `tests/test_end_to_end_scenarios.py` (13 tests): Complete 13 deterministic motion, slouching, walking suppression, leaning, recovery, and fault scenarios.
+- `tests/test_imu_calibration.py` (8 tests): Welford single-pass algorithm, motion rejection, gravity axis alignment, offset subtraction.
+- `tests/test_motion_detector.py` (7 tests): Initial stationary state, spike rejection, step cadence detection, walking exit cooldown, erratic motion, invalid sample rejection, timestamp gap reset.
+- `tests/test_orientation_estimator.py` (10 tests): Neutral posture, positive/negative pitch, positive/negative roll, gyro integration, accel correction, irregular $dt$, gap timeouts, NaN rejection, disconnection recovery, angle clamping.
+- `tests/test_posture_alerts.py` (6 tests): Stationary slouch alert, walking suppression, dwell reset after walking, anti-alert cooldown, neutral recovery re-arming, dual escalation.
+- `tests/test_posture_classifier.py` (7 tests): Startup UNKNOWN, neutral sway, slouch entry/exit hysteresis, lateral lean hysteresis, small movement rejection, invalid sample handling.
+- `tests/test_power_profiler.py` (6 tests): Power state transitions, continuous streaming energy, deep sleep longevity, identical-duration comparisons, negative duration fallbacks, duty cycle summation.
+- `tests/test_sensor_validation.py` (5 tests): Sensitivity scalers, range conversions, saturation limits, temperature conversion, invalid data rejection.
 
 ---
 
@@ -346,9 +359,14 @@ Set-Location 'D:\Projects\Wearable-Sensor-Platform\esp32-imu-ble-posture-tracker
 | **MPU6050 Driver Logic** | Verified (unit tests, scaling math) | **Unverified** (No physical sensor connected) |
 | **I2C Bus Communication** | Verified (timeout & burst read logic) | **Unverified** (No physical I2C signals probed) |
 | **Stationary Calibration** | Verified (Welford algorithm, synthetic data) | **Unverified** (No real MEMS bias measured) |
-| **Complementary Filter** | Verified (46 pytest tests, numerical bounds) | **Unverified** (Requires live human motion) |
+| **Complementary Filter** | Verified (numerical bounds, 10 unit tests) | **Unverified** (Requires live human motion) |
 | **Posture Classification** | Verified (hysteresis, 1500ms dwell rejection) | **Unverified** (Requires physical wearable harness) |
+| **Walking & Motion Detector** | Verified (13 motion scenarios, step cadence) | **Unverified** (Requires physical walking wearer) |
+| **Actuator Alert Engine** | Verified (buzzer & haptic state machines) | **Unverified** (No physical buzzer/vibration motor) |
 | **BLE GATT Server** | Verified (C++ source, 14-byte Python codec) | **Unverified** (Requires physical ESP32 broadcasting) |
+| **Android Mobile Client** | Verified (Kotlin source, 14-byte binary codec) | **Unverified** (Requires physical Android + ESP32) |
+| **Low-Power Profiling** | Verified (7 states, 5 profiles, analytical model) | **Simulated** (Derived from datasheets; no PPK2 current meter) |
+| **Web Dashboard & Backend** | Verified (FastAPI, WebSockets, React 19) | **Simulation-backed** (Streaming synthetic 50Hz data) |
 | **ESP32 Firmware Flash** | **Blocked** (Toolchain DLL issue in sandbox) | **Unverified** (No board connected; upload disabled) |
 
 ---
