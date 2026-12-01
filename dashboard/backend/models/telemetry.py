@@ -125,9 +125,11 @@ class PowerReportModel(BaseModel):
     average_current_mA: float
     total_energy_mAh: float
     total_energy_mWh: float
-    estimated_battery_life_hours: float
-    estimated_battery_life_days: float
+    estimated_battery_life_hours: Optional[float]
+    estimated_battery_life_days: Optional[float]
     state_breakdown: List[PowerStateBreakdownItem]
+    measurement_boundary: str = "REGULATED_3V3_RAIL"
+    regulator_efficiency: float = 0.892
     is_simulated: bool = True
     notice: str = "SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
 
@@ -142,8 +144,9 @@ class PowerStatusModel(BaseModel):
     active_profile_id: str
     active_profile_name: str
     average_current_mA: float
-    estimated_battery_life_hours: float
+    estimated_battery_life_hours: Optional[float]
     battery_capacity_mAh: float
+    measurement_boundary: str = "REGULATED_3V3_RAIL"
     is_simulated: bool = True
     notice: str = "SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
 

@@ -117,19 +117,24 @@ export const App: React.FC = () => {
               return updated.length > 40 ? updated.slice(updated.length - 40) : updated;
             });
 
-            // Update alerts feed if new active alert
+            // Update alerts feed if new active alert (deduplicate by timestamp/type and cap at 50)
             if (point.alert_type !== 'NONE') {
-              setAlerts((prev) => [
-                {
-                  timestamp_ms: point.timestamp_ms,
-                  alert_type: point.alert_type,
-                  posture_state: point.posture_state,
-                  dwell_time_ms: point.dwell_time_ms,
-                  suppressed: false,
-                  reason: `Alert triggered (${point.alert_type})`
-                },
-                ...prev.slice(0, 49)
-              ]);
+              setAlerts((prev) => {
+                if (prev.length > 0 && prev[0].timestamp_ms === point.timestamp_ms && prev[0].alert_type === point.alert_type) {
+                  return prev;
+                }
+                return [
+                  {
+                    timestamp_ms: point.timestamp_ms,
+                    alert_type: point.alert_type,
+                    posture_state: point.posture_state,
+                    dwell_time_ms: point.dwell_time_ms,
+                    suppressed: false,
+                    reason: `Alert triggered (${point.alert_type})`
+                  },
+                  ...prev.slice(0, 49)
+                ];
+              });
             }
           }
         } catch (err) {
@@ -166,8 +171,8 @@ export const App: React.FC = () => {
 
   const handleStartSim = async () => {
     try {
-      await fetch(`${API_BASE}/api/simulation/start`, { method: 'POST' });
-      setIsStreaming(true);
+      const res = await fetch(`${API_BASE}/api/simulation/start`, { method: 'POST' });
+      if (res.ok) setIsStreaming(true);
     } catch (e) {
       console.error(e);
     }
@@ -175,8 +180,8 @@ export const App: React.FC = () => {
 
   const handleStopSim = async () => {
     try {
-      await fetch(`${API_BASE}/api/simulation/stop`, { method: 'POST' });
-      setIsStreaming(false);
+      const res = await fetch(`${API_BASE}/api/simulation/stop`, { method: 'POST' });
+      if (res.ok) setIsStreaming(false);
     } catch (e) {
       console.error(e);
     }
@@ -184,13 +189,15 @@ export const App: React.FC = () => {
 
   const handleScenarioChange = async (scenarioId: string) => {
     try {
-      setActiveScenario(scenarioId);
-      await fetch(`${API_BASE}/api/simulation/scenario`, {
+      const res = await fetch(`${API_BASE}/api/simulation/scenario`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scenario_id: scenarioId })
       });
-      setHistory([]);
+      if (res.ok) {
+        setActiveScenario(scenarioId);
+        setHistory([]);
+      }
     } catch (e) {
       console.error(e);
     }
@@ -198,14 +205,16 @@ export const App: React.FC = () => {
 
   const handlePowerProfileChange = async (profileId: string) => {
     try {
-      setSelectedProfileId(profileId);
       const res = await fetch(`${API_BASE}/api/power/profile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile_id: profileId, duration_hours: 24.0 })
       });
-      const data = await res.json();
-      if (data.report) setPowerReport(data.report);
+      if (res.ok) {
+        setSelectedProfileId(profileId);
+        const data = await res.json();
+        if (data.report) setPowerReport(data.report);
+      }
     } catch (e) {
       console.error('Failed to change power profile:', e);
     }
@@ -220,6 +229,32 @@ export const App: React.FC = () => {
     a.download = `power_report_${powerReport.profile_id}_24h.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const exportPowerReportCsv = () => {
+    if (!powerReport) return;
+    const rows = [
+      `# ${powerReport.notice}`,
+      `# profile_id=${powerReport.profile_id},boundary=${powerReport.measurement_boundary || 'REGULATED_3V3_RAIL'},voltage_V=${powerReport.supply_voltage_V},duration_h=${powerReport.simulation_duration_hours},avg_mA=${powerReport.average_current_mA},total_mAh=${powerReport.total_energy_mAh}`,
+      'state,duty_cycle_pct,duration_hours,current_mA,energy_mAh,energy_mWh,description',
+      ...powerReport.state_breakdown.map(
+        (item) =>
+          `${item.state},${item.duty_cycle_pct},${item.duration_hours},${item.current_mA},${item.energy_mAh},${item.energy_mWh},"${String(item.description).replace(/"/g, '""')}"`
+      )
+    ];
+    const blob = new Blob([rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `power_report_${powerReport.profile_id}_24h.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const formatFinite = (val: number | undefined | null, suffix = '', digits?: number): string => {
+    if (val === undefined || val === null || !Number.isFinite(val)) return '--';
+    const formatted = digits !== undefined ? val.toFixed(digits) : String(val);
+    return `${formatted}${suffix}`;
   };
 
   // Visual helper colors and labels
@@ -267,7 +302,7 @@ export const App: React.FC = () => {
               <h1 className="text-xl md:text-2xl font-bold tracking-tight text-white flex items-center gap-3">
                 Wearable Posture Monitoring System
                 <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                  Day 7
+                  Release v1.0
                 </span>
               </h1>
               <p className="text-xs md:text-sm text-slate-400">
@@ -280,8 +315,12 @@ export const App: React.FC = () => {
         <div className="flex items-center flex-wrap gap-3">
           {/* Mode Badge */}
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs font-mono">
-            <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-            <span>MODE: {telemetry?.telemetry_source || 'SIMULATION'}</span>
+            <span className={`w-2 h-2 rounded-full ${telemetry?.telemetry_source === 'BLE_DEVICE' ? 'bg-emerald-400' : 'bg-purple-400 animate-pulse'}`} />
+            <span>
+              {telemetry?.telemetry_source === 'BLE_DEVICE'
+                ? 'REAL BLE MODE'
+                : 'SIMULATION MODE (NOT PHYSICAL HARDWARE)'}
+            </span>
           </div>
 
           {/* Connection Status */}
@@ -293,7 +332,13 @@ export const App: React.FC = () => {
             }`}
           >
             {wsConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            <span>{wsConnected ? 'Connected (10 Hz)' : 'Disconnected'}</span>
+            <span>
+              {wsConnected
+                ? isStreaming
+                  ? 'Connected (10 Hz)'
+                  : 'Connected (Paused)'
+                : 'Disconnected'}
+            </span>
           </div>
 
           {/* Stream Controls */}
@@ -315,12 +360,15 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Stale Telemetry Alert Banner */}
-      {staleWarning && (
+      {/* Stale Telemetry / Disconnected Alert Banner */}
+      {(staleWarning || !wsConnected) && (
         <div className="mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-3 text-amber-300 text-sm">
           <AlertTriangle className="w-5 h-5 shrink-0" />
           <span>
-            <strong>Warning:</strong> Telemetry stream is stale or disconnected. Showing last known state.
+            <strong>{!wsConnected ? 'Disconnected:' : 'Stale Telemetry:'}</strong>{' '}
+            {!wsConnected
+              ? 'Backend WebSocket disconnected. Displayed values are NOT live hardware or live simulation.'
+              : 'No fresh telemetry packet received in > 3 seconds. Showing last known state.'}
           </span>
         </div>
       )}
@@ -346,14 +394,14 @@ export const App: React.FC = () => {
               {motionInfo.label}
             </span>
           </div>
-          <span className="text-xs text-slate-500">Cadence: {telemetry?.step_cadence_hz?.toFixed(1) || '0.0'} Hz</span>
+          <span className="text-xs text-slate-500">Cadence: {formatFinite(telemetry?.step_cadence_hz, ' Hz', 1)}</span>
         </div>
 
         {/* Pitch Angle */}
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col justify-between">
           <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Pitch Angle</span>
           <div className="text-2xl font-bold my-1 text-cyan-400">
-            {telemetry?.pitch_deg !== undefined ? `${telemetry.pitch_deg}°` : '--'}
+            {formatFinite(telemetry?.pitch_deg, '°')}
           </div>
           <span className="text-xs text-slate-500">Threshold: 15.0°</span>
         </div>
@@ -362,7 +410,7 @@ export const App: React.FC = () => {
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col justify-between">
           <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Roll Angle</span>
           <div className="text-2xl font-bold my-1 text-cyan-400">
-            {telemetry?.roll_deg !== undefined ? `${telemetry.roll_deg}°` : '--'}
+            {formatFinite(telemetry?.roll_deg, '°')}
           </div>
           <span className="text-xs text-slate-500">Threshold: ±12.0°</span>
         </div>
@@ -371,7 +419,7 @@ export const App: React.FC = () => {
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col justify-between">
           <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Dynamic Accel</span>
           <div className="text-2xl font-bold my-1 text-indigo-400">
-            {telemetry?.dyn_accel_mps2 !== undefined ? `${telemetry.dyn_accel_mps2}` : '--'}
+            {formatFinite(telemetry?.dyn_accel_mps2)}
             <span className="text-xs text-slate-400 font-normal ml-1">m/s²</span>
           </div>
           <span className="text-xs text-slate-500">Step Thresh: 1.8 m/s²</span>
@@ -626,11 +674,11 @@ export const App: React.FC = () => {
               <Battery className="w-5 h-5 text-amber-400" />
               <h2 className="text-base font-bold text-white">Low-Power Profiling & Battery Life Analysis</h2>
               <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                Day 8
+                Analytical Model
               </span>
             </div>
             <p className="text-xs text-amber-400/90 font-mono mt-1">
-              SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS
+              SIMULATED POWER ESTIMATES — NOT PHYSICAL MEASUREMENTS ({powerReport?.measurement_boundary || 'REGULATED_3V3_RAIL'})
             </p>
           </div>
 
@@ -640,6 +688,12 @@ export const App: React.FC = () => {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition"
             >
               <Download className="w-3.5 h-3.5" /> Export JSON
+            </button>
+            <button
+              onClick={exportPowerReportCsv}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition"
+            >
+              <Download className="w-3.5 h-3.5" /> Export CSV
             </button>
           </div>
         </div>
@@ -682,12 +736,16 @@ export const App: React.FC = () => {
             </div>
 
             <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
-              <span className="text-[11px] text-slate-400 uppercase font-semibold">Estimated Battery Life</span>
+              <span className="text-[11px] text-slate-400 uppercase font-semibold">Simulated Est. Battery Life</span>
               <div className="text-2xl font-bold text-emerald-400 my-1">
-                {powerReport.estimated_battery_life_hours} <span className="text-xs font-normal text-slate-400">hrs</span>
+                {powerReport.estimated_battery_life_hours !== null && Number.isFinite(powerReport.estimated_battery_life_hours)
+                  ? <>{powerReport.estimated_battery_life_hours} <span className="text-xs font-normal text-slate-400">hrs</span></>
+                  : <span className="text-sm">N/A (0 mA load)</span>}
               </div>
               <span className="text-[10px] text-slate-500">
-                (~{powerReport.estimated_battery_life_days} days on 350mAh LiPo)
+                {powerReport.estimated_battery_life_days !== null && Number.isFinite(powerReport.estimated_battery_life_days)
+                  ? `(~${powerReport.estimated_battery_life_days} days analytical, 350mAh LiPo)`
+                  : 'Zero load estimate'}
               </span>
             </div>
 

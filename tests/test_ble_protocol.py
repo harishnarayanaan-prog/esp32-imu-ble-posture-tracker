@@ -12,6 +12,8 @@ Covers:
 - Boundary values: extreme angles and sequence ID wrap-around
 """
 
+import json
+from pathlib import Path
 import pytest
 import struct
 
@@ -20,6 +22,16 @@ from simulation.imu_pipeline import (
     CalibrationStatus,
     BlePayloadCodec
 )
+from dashboard.backend.adapters.ble_adapter import BleProtocolAdapter
+from dashboard.backend.models.telemetry import PostureStateEnum, CalibrationStatusEnum
+
+
+VECTORS_PATH = Path(__file__).parent / "fixtures" / "ble_protocol_vectors.json"
+
+
+def _load_vectors():
+    with open(VECTORS_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
 def test_telemetry_payload_size():
@@ -138,3 +150,103 @@ def test_boundary_values_and_rollover():
     assert decoded['sequence_id'] == (0x1FFFF & 0xFFFF)
     assert decoded['sensor_valid'] is False
     assert decoded['posture_state'] == PostureState.UNKNOWN
+
+
+def test_shared_protocol_spec_uuids_and_sizes():
+    """Verify Python codec matches shared protocol specification UUIDs and sizes."""
+    vectors = _load_vectors()
+    spec = vectors["protocol_spec"]
+    assert BlePayloadCodec.SERVICE_UUID == spec["service_uuid"]
+    assert BlePayloadCodec.TELEMETRY_CHAR_UUID == spec["telemetry_char_uuid"]
+    assert BlePayloadCodec.STATUS_CHAR_UUID == spec["status_char_uuid"]
+    assert BlePayloadCodec.TELEMETRY_SIZE == spec["telemetry_size_bytes"]
+    assert BlePayloadCodec.STATUS_SIZE == spec["status_size_bytes"]
+    assert BlePayloadCodec.PROTOCOL_VERSION == spec["expected_version"]
+
+
+def test_shared_valid_telemetry_vectors():
+    """Verify Python BlePayloadCodec and BleProtocolAdapter against shared telemetry test vectors."""
+    vectors = _load_vectors()
+    for vec in vectors["telemetry_valid_vectors"]:
+        raw_bytes = bytes.fromhex(vec["hex"])
+        exp = vec["expected"]
+
+        decoded = BlePayloadCodec.decode_telemetry(raw_bytes)
+        assert decoded["version"] == exp["version"], vec["name"]
+        assert decoded["timestamp_ms"] == exp["timestamp_ms"], vec["name"]
+        assert decoded["pitch_deg"] == pytest.approx(exp["pitch_deg"], abs=1e-4), vec["name"]
+        assert decoded["roll_deg"] == pytest.approx(exp["roll_deg"], abs=1e-4), vec["name"]
+        assert decoded["posture_state"] == PostureState[exp["posture_state"]], vec["name"]
+        assert decoded["sensor_valid"] is exp["sensor_valid"], vec["name"]
+        assert decoded["calibration_status"] == CalibrationStatus[exp["calibration_status"]], vec["name"]
+        assert decoded["sequence_id"] == exp["sequence_id"], vec["name"]
+
+        # Re-encode roundtrip must produce byte-identical hex
+        reencoded = BlePayloadCodec.encode_telemetry(
+            timestamp_ms=exp["timestamp_ms"],
+            pitch_deg=exp["pitch_deg"],
+            roll_deg=exp["roll_deg"],
+            posture_state=PostureState[exp["posture_state"]],
+            sensor_valid=exp["sensor_valid"],
+            calibration_status=CalibrationStatus[exp["calibration_status"]],
+            sequence_id=exp["sequence_id"]
+        )
+        assert reencoded.hex() == vec["hex"], f"Re-encode mismatch for {vec['name']}"
+
+        # Also validate BleProtocolAdapter
+        model = BleProtocolAdapter.decode_telemetry(raw_bytes)
+        assert model.timestamp_ms == exp["timestamp_ms"]
+        assert model.pitch_deg == pytest.approx(exp["pitch_deg"], abs=1e-4)
+        assert model.roll_deg == pytest.approx(exp["roll_deg"], abs=1e-4)
+        assert model.posture_state == PostureStateEnum[exp["posture_state"]]
+        assert model.sensor_valid is exp["sensor_valid"]
+        assert model.calibration_status == CalibrationStatusEnum[exp["calibration_status"]]
+        assert model.sequence_id == exp["sequence_id"]
+
+
+def test_shared_valid_status_vectors():
+    """Verify Python BlePayloadCodec and BleProtocolAdapter against shared device status test vectors."""
+    vectors = _load_vectors()
+    for vec in vectors["status_valid_vectors"]:
+        raw_bytes = bytes.fromhex(vec["hex"])
+        exp = vec["expected"]
+
+        decoded = BlePayloadCodec.decode_status(raw_bytes)
+        assert decoded["version"] == exp["version"], vec["name"]
+        assert decoded["device_ready"] is exp["device_ready"], vec["name"]
+        assert decoded["calibration_status"] == CalibrationStatus[exp["calibration_status"]], vec["name"]
+        assert decoded["imu_connected"] is exp["imu_connected"], vec["name"]
+        assert decoded["current_posture_state"] == PostureState[exp["current_posture_state"]], vec["name"]
+        assert decoded["ble_client_connected"] is exp["ble_client_connected"], vec["name"]
+
+        reencoded = BlePayloadCodec.encode_status(
+            device_ready=exp["device_ready"],
+            calibration_status=CalibrationStatus[exp["calibration_status"]],
+            imu_connected=exp["imu_connected"],
+            current_posture_state=PostureState[exp["current_posture_state"]],
+            ble_client_connected=exp["ble_client_connected"]
+        )
+        assert reencoded.hex() == vec["hex"], f"Status re-encode mismatch for {vec['name']}"
+
+        model = BleProtocolAdapter.decode_device_status(raw_bytes)
+        assert model.version == exp["version"]
+        assert model.device_ready is exp["device_ready"]
+        assert model.calibration_status == CalibrationStatusEnum[exp["calibration_status"]]
+        assert model.imu_connected is exp["imu_connected"]
+        assert model.current_posture_state == PostureStateEnum[exp["current_posture_state"]]
+        assert model.ble_client_connected is exp["ble_client_connected"]
+
+
+def test_shared_invalid_vectors_rejection():
+    """Verify Python BlePayloadCodec rejects all shared invalid telemetry and status vectors."""
+    vectors = _load_vectors()
+    for vec in vectors["telemetry_invalid_vectors"]:
+        raw_bytes = bytes.fromhex(vec["hex"])
+        with pytest.raises(ValueError):
+            BlePayloadCodec.decode_telemetry(raw_bytes)
+
+    for vec in vectors["status_invalid_vectors"]:
+        raw_bytes = bytes.fromhex(vec["hex"])
+        with pytest.raises(ValueError):
+            BlePayloadCodec.decode_status(raw_bytes)
+

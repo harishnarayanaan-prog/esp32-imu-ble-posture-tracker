@@ -78,9 +78,11 @@ export interface PowerReport {
   average_current_mA: number;
   total_energy_mAh: number;
   total_energy_mWh: number;
-  estimated_battery_life_hours: number;
-  estimated_battery_life_days: number;
+  estimated_battery_life_hours: number | null;
+  estimated_battery_life_days: number | null;
   state_breakdown: PowerStateBreakdown[];
+  measurement_boundary?: string;
+  regulator_efficiency?: number;
   is_simulated: boolean;
   notice: string;
 }

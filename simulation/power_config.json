@@ -1,0 +1,114 @@
+{
+  "model_metadata": {
+    "model_version": "1.1.0",
+    "measurement_boundary": "REGULATED_3V3_RAIL",
+    "measurement_boundary_description": "Currents represent combined load on the regulated 3.3V system rail supplying an ESP32-WROOM-32 module and InvenSense MPU6050 IMU on a custom low-power wearable PCB (excluding USB-UART bridge and high-quiescent DevKit LDO losses).",
+    "datasheet_references": [
+      "Espressif ESP32 Series Datasheet (CPU 160MHz active, BLE radio TX, Light-sleep 0.80 mA, Deep-sleep RTC timer 10-15 uA)",
+      "InvenSense MPU6050 Product Specification Rev 3.4 (6-axis active 3.9 mA, low-power accel cycle 10-140 uA, sleep 5 uA)"
+    ],
+    "devkit_vs_custom_pcb_note": "Standard ESP32 DevKit boards with CP2102 USB-UART and AMS1117-3.3 LDO add ~10-15 mA static floor, preventing uA-range sleep unless bypassed on a custom PCB.",
+    "is_simulated": true,
+    "disclaimer": "SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
+  },
+  "battery_and_regulator": {
+    "battery_chemistry": "LiPo 1S",
+    "battery_nominal_voltage_V": 3.7,
+    "regulated_rail_voltage_V": 3.3,
+    "regulator_type": "Ultra-low-Iq LDO",
+    "ldo_quiescent_current_mA": 0.05,
+    "nominal_ldo_voltage_efficiency": 0.892,
+    "battery_capacity_mAh": 350.0,
+    "usable_capacity_factor": 0.85
+  },
+  "power_states": {
+    "ACTIVE_SENSOR": {
+      "current_mA": 55.0,
+      "esp32_mA": 51.1,
+      "mpu6050_mA": 3.9,
+      "description": "3.3V rail: ESP32 CPU 160MHz active + I2C active + MPU6050 6-axis 50Hz DLPF sampling"
+    },
+    "BLE_ADVERTISING": {
+      "current_mA": 40.0,
+      "esp32_mA": 39.95,
+      "mpu6050_mA": 0.05,
+      "description": "3.3V rail: ESP32 BLE advertising bursts every 100ms, IMU in low-power standby"
+    },
+    "BLE_CONNECTED_IDLE": {
+      "current_mA": 28.0,
+      "esp32_mA": 27.86,
+      "mpu6050_mA": 0.14,
+      "description": "3.3V rail: BLE connection maintained (50ms interval), MPU6050 in 40Hz low-power cycle"
+    },
+    "BLE_CONNECTED_STREAMING": {
+      "current_mA": 68.0,
+      "esp32_mA": 64.1,
+      "mpu6050_mA": 3.9,
+      "description": "3.3V rail: Full pipeline (50Hz IMU + orientation/posture + 10Hz BLE notifications)"
+    },
+    "LIGHT_SLEEP": {
+      "current_mA": 0.95,
+      "esp32_mA": 0.80,
+      "mpu6050_mA": 0.15,
+      "description": "3.3V rail: ESP32 light sleep (0.80mA datasheet) + MPU6050 LP cycle & I2C pull-up bias"
+    },
+    "DEEP_SLEEP": {
+      "current_mA": 0.05,
+      "esp32_mA": 0.015,
+      "mpu6050_mA": 0.035,
+      "description": "3.3V rail: ESP32 deep sleep RTC timer (15uA) + MPU6050 WOM/sleep + pull-up bias"
+    },
+    "WAKEUP_TRANSITION": {
+      "current_mA": 45.0,
+      "esp32_mA": 41.1,
+      "mpu6050_mA": 3.9,
+      "description": "3.3V rail: Wakeup PLL lock, crystal stabilization, MPU6050 startup transient"
+    }
+  },
+  "operating_profiles": {
+    "continuous_streaming": {
+      "name": "Continuous Streaming",
+      "description": "Full 50 Hz IMU + continuous 10 Hz BLE notifications (Default Day 5-7 mode)",
+      "state_duty_cycles": {
+        "BLE_CONNECTED_STREAMING": 0.95,
+        "ACTIVE_SENSOR": 0.05
+      }
+    },
+    "ble_connected_reduced": {
+      "name": "Connected with Reduced Update Rate",
+      "description": "50 Hz sensor pipeline with 2 Hz notifications and light sleep between bursts",
+      "state_duty_cycles": {
+        "BLE_CONNECTED_STREAMING": 0.25,
+        "BLE_CONNECTED_IDLE": 0.25,
+        "LIGHT_SLEEP": 0.50
+      }
+    },
+    "intermittent_sensor_sampling": {
+      "name": "Intermittent Sensor Sampling",
+      "description": "Wake 1 second every 5 seconds to assess posture, then sleep if neutral",
+      "state_duty_cycles": {
+        "ACTIVE_SENSOR": 0.20,
+        "LIGHT_SLEEP": 0.75,
+        "WAKEUP_TRANSITION": 0.05
+      }
+    },
+    "advertising_periodic_wakeup": {
+      "name": "Advertising with Periodic Wakeup",
+      "description": "Unconnected device broadcasting beacons with periodic motion-threshold checks",
+      "state_duty_cycles": {
+        "BLE_ADVERTISING": 0.15,
+        "LIGHT_SLEEP": 0.80,
+        "WAKEUP_TRANSITION": 0.05
+      }
+    },
+    "deep_sleep_dominated": {
+      "name": "Deep-Sleep Dominated",
+      "description": "Wearer sitting still; motion interrupt (MPU6050 WOM) wakes ESP32 from deep sleep",
+      "state_duty_cycles": {
+        "ACTIVE_SENSOR": 0.05,
+        "DEEP_SLEEP": 0.93,
+        "WAKEUP_TRANSITION": 0.02
+      }
+    }
+  }
+}

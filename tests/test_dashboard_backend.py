@@ -255,3 +255,38 @@ def test_power_profile_switching():
     assert telemetry_service.power_profiler.active_profile_id == "continuous_streaming"
 
 
+def test_power_report_json_and_csv_export():
+    """Validates JSON serialization and CSV export of analytical power reports."""
+    from simulation.power_profiler import STANDARD_PROFILES, format_power_report_csv
+    from dashboard.backend.models.telemetry import PowerReportModel
+
+    profiler = telemetry_service.power_profiler
+    report = profiler.calculate_profile_report(STANDARD_PROFILES["deep_sleep_dominated"], duration_hours=24.0)
+    model = PowerReportModel(**report.__dict__)
+    json_str = model.model_dump_json()
+    assert '"profile_id":"deep_sleep_dominated"' in json_str
+    assert '"measurement_boundary":"REGULATED_3V3_RAIL"' in json_str
+
+    csv_str = format_power_report_csv(report)
+    assert "DEEP_SLEEP" in csv_str
+    assert "SIMULATED POWER ESTIMATES" in csv_str
+
+
+def test_bounded_alert_history_cap():
+    """Ensures alert history buffer enforces maximum size cap without unbounded growth."""
+    telemetry_service.alert_history.clear()
+    for i in range(250):
+        telemetry_service.alert_history.record_event(
+            timestamp_ms=i * 1000,
+            alert_type=AlertTypeEnum.BUZZER,
+            posture_state=PostureStateEnum.FORWARD_SLOUCH,
+            dwell_time_ms=1600,
+            suppressed=False,
+            reason="Test bounded cap"
+        )
+    assert telemetry_service.alert_history.total_count == telemetry_service.alert_history.max_capacity
+    assert len(telemetry_service.alert_history.get_recent(limit=300)) <= telemetry_service.alert_history.max_capacity
+    telemetry_service.alert_history.clear()
+
+
+

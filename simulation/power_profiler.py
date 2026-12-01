@@ -1,20 +1,24 @@
 """Low-Power Profiling and Energy Estimation Framework for Wearable Posture Tracker.
 
 Evaluates how operating modes affect simulated energy consumption on ESP32 + MPU6050.
+Measurement Boundary: REGULATED_3V3_RAIL (3.3 V system rail supplying ESP32 + MPU6050 on custom PCB).
 NOTICE: This is an analytical software model based on manufacturer datasheets and
 simulated state duration counters. It must NOT be confused with physical current measurements.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
+import json
+import math
+from pathlib import Path
 from typing import Dict, List, Optional, Any
 import time
 
 
 class PowerState(str, Enum):
     """Firmware / hardware operating power states."""
-    ACTIVE_SENSOR = "ACTIVE_SENSOR"                     # CPU active @ 160/240MHz, I2C sampling MPU6050 @ 50 Hz
-    BLE_ADVERTISING = "BLE_ADVERTISING"                 # Radio pulsing advertisements @ 100ms interval, IMU sleeping/intermittent
+    ACTIVE_SENSOR = "ACTIVE_SENSOR"                     # CPU active @ 160MHz, I2C sampling MPU6050 @ 50 Hz
+    BLE_ADVERTISING = "BLE_ADVERTISING"                 # Radio pulsing advertisements @ 100ms interval, IMU sleeping
     BLE_CONNECTED_IDLE = "BLE_CONNECTED_IDLE"           # BLE link active (connection interval ~50ms), IMU low power
     BLE_CONNECTED_STREAMING = "BLE_CONNECTED_STREAMING" # 50 Hz IMU + 10 Hz BLE notifications active
     LIGHT_SLEEP = "LIGHT_SLEEP"                         # ESP32 light sleep (CPU halted, RTC on, fast wake ~1ms)
@@ -24,105 +28,79 @@ class PowerState(str, Enum):
 
 @dataclass
 class PowerStateConfig:
-    """Datasheet-derived baseline current consumption assumptions at 3.3V."""
+    """Datasheet-derived baseline current consumption assumptions at regulated 3.3V rail."""
     current_mA: float
     description: str
     voltage_V: float = 3.3
 
-
-# Default current estimates based on Espressif ESP32-WROOM-32 & InvenSense MPU6050 datasheets
-DEFAULT_POWER_CONFIG: Dict[PowerState, PowerStateConfig] = {
-    PowerState.ACTIVE_SENSOR: PowerStateConfig(
-        current_mA=55.0,  # ESP32 ~45-50mA (CPU active 160MHz) + MPU6050 ~3.8mA
-        description="CPU 160MHz active, I2C active, MPU6050 50Hz DLPF sampling"
-    ),
-    PowerState.BLE_ADVERTISING: PowerStateConfig(
-        current_mA=40.0,  # Periodic TX bursts (~130mA peak averaged over 100ms) + base
-        description="ESP32 BLE advertising radio bursts every 100ms"
-    ),
-    PowerState.BLE_CONNECTED_IDLE: PowerStateConfig(
-        current_mA=28.0,  # Connection maintenance without active IMU streaming
-        description="BLE connection maintained, IMU in low-power cycle mode"
-    ),
-    PowerState.BLE_CONNECTED_STREAMING: PowerStateConfig(
-        current_mA=68.0,  # 50 Hz IMU acquisition + fusion + 10 Hz BLE GATT notifications
-        description="Full pipeline: 50Hz IMU + orientation/posture + 10Hz BLE notifications"
-    ),
-    PowerState.LIGHT_SLEEP: PowerStateConfig(
-        current_mA=2.5,   # ESP32 light sleep ~0.8mA + MPU6050 standby/cycle ~0.05mA + LDO quiescent ~1.5mA
-        description="ESP32 light sleep (clock gated, RAM preserved) + board LDO"
-    ),
-    PowerState.DEEP_SLEEP: PowerStateConfig(
-        current_mA=0.15,  # ESP32 deep sleep ~10-15uA + board regulator/quiescent ~120-130uA
-        description="ESP32 deep sleep (RTC/ULP only, RAM preserved in RTC fast/slow)"
-    ),
-    PowerState.WAKEUP_TRANSITION: PowerStateConfig(
-        current_mA=45.0,  # Boot/wake transient spike (~15-20ms)
-        description="Wakeup PLL lock, crystal stabilization, MPU6050 power-up"
-    ),
-}
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.current_mA) or self.current_mA < 0.0:
+            raise ValueError(f"Power state current_mA must be finite and >= 0, got {self.current_mA}")
+        if not math.isfinite(self.voltage_V) or self.voltage_V <= 0.0:
+            raise ValueError(f"Power state voltage_V must be finite and > 0, got {self.voltage_V}")
 
 
 @dataclass
 class OperatingProfile:
-    """Operating profile defining duty cycles across power states over a fixed cycle."""
+    """Operating profile defining duty cycles across power states summing to 1.0."""
     profile_id: str
     name: str
     description: str
-    state_duty_cycles: Dict[PowerState, float]  # Fractions summing to 1.0
+    state_duty_cycles: Dict[PowerState, float]
+
+    def __post_init__(self) -> None:
+        if not self.state_duty_cycles:
+            raise ValueError(f"OperatingProfile '{self.profile_id}' must define at least one power state")
+        total = 0.0
+        for state, duty in self.state_duty_cycles.items():
+            if not math.isfinite(duty) or duty < 0.0 or duty > 1.0:
+                raise ValueError(f"Invalid duty cycle {duty} for state {state} in profile '{self.profile_id}'")
+            total += duty
+        if abs(total - 1.0) > 1e-4:
+            raise ValueError(
+                f"Duty cycles for profile '{self.profile_id}' must sum to 1.0 (got {total:.6f})"
+            )
 
 
-# 5 Standard Operating Profiles for comparison
+CONFIG_FILE_PATH = Path(__file__).parent / "power_config.json"
+
+
+def load_power_configuration(config_path: Path = CONFIG_FILE_PATH) -> Dict[str, Any]:
+    """Loads documented hardware power assumptions and operating profiles from JSON config."""
+    with open(config_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+_RAW_CONFIG = load_power_configuration()
+_BATTERY_CFG = _RAW_CONFIG["battery_and_regulator"]
+_MODEL_META = _RAW_CONFIG["model_metadata"]
+
+DEFAULT_MEASUREMENT_BOUNDARY: str = _MODEL_META["measurement_boundary"]
+DEFAULT_RAIL_VOLTAGE_V: float = float(_BATTERY_CFG["regulated_rail_voltage_V"])
+DEFAULT_BATTERY_CAPACITY_MAH: float = float(_BATTERY_CFG["battery_capacity_mAh"])
+DEFAULT_USABLE_CAPACITY_FACTOR: float = float(_BATTERY_CFG["usable_capacity_factor"])
+DEFAULT_LDO_EFFICIENCY: float = float(_BATTERY_CFG["nominal_ldo_voltage_efficiency"])
+
+DEFAULT_POWER_CONFIG: Dict[PowerState, PowerStateConfig] = {
+    PowerState(state_key): PowerStateConfig(
+        current_mA=float(state_val["current_mA"]),
+        description=str(state_val["description"]),
+        voltage_V=DEFAULT_RAIL_VOLTAGE_V
+    )
+    for state_key, state_val in _RAW_CONFIG["power_states"].items()
+}
+
 STANDARD_PROFILES: Dict[str, OperatingProfile] = {
-    "continuous_streaming": OperatingProfile(
-        profile_id="continuous_streaming",
-        name="Continuous Streaming",
-        description="Full 50 Hz IMU + continuous 10 Hz BLE notifications (Default Day 5-7 mode)",
+    pid: OperatingProfile(
+        profile_id=pid,
+        name=str(pdata["name"]),
+        description=str(pdata["description"]),
         state_duty_cycles={
-            PowerState.BLE_CONNECTED_STREAMING: 0.95,
-            PowerState.ACTIVE_SENSOR: 0.05,
+            PowerState(sk): float(sv)
+            for sk, sv in pdata["state_duty_cycles"].items()
         }
-    ),
-    "ble_connected_reduced": OperatingProfile(
-        profile_id="ble_connected_reduced",
-        name="Connected with Reduced Update Rate",
-        description="50 Hz sensor pipeline with 2 Hz notifications and aggressive light sleep between bursts",
-        state_duty_cycles={
-            PowerState.BLE_CONNECTED_STREAMING: 0.25,
-            PowerState.BLE_CONNECTED_IDLE: 0.25,
-            PowerState.LIGHT_SLEEP: 0.50,
-        }
-    ),
-    "intermittent_sensor_sampling": OperatingProfile(
-        profile_id="intermittent_sensor_sampling",
-        name="Intermittent Sensor Sampling",
-        description="Wake 1 second every 5 seconds to assess posture, then sleep if neutral",
-        state_duty_cycles={
-            PowerState.ACTIVE_SENSOR: 0.20,
-            PowerState.LIGHT_SLEEP: 0.75,
-            PowerState.WAKEUP_TRANSITION: 0.05,
-        }
-    ),
-    "advertising_periodic_wakeup": OperatingProfile(
-        profile_id="advertising_periodic_wakeup",
-        name="Advertising with Periodic Wakeup",
-        description="Unconnected device broadcasting beacons with periodic motion-threshold checks",
-        state_duty_cycles={
-            PowerState.BLE_ADVERTISING: 0.15,
-            PowerState.LIGHT_SLEEP: 0.80,
-            PowerState.WAKEUP_TRANSITION: 0.05,
-        }
-    ),
-    "deep_sleep_dominated": OperatingProfile(
-        profile_id="deep_sleep_dominated",
-        name="Deep-Sleep Dominated",
-        description="Wearer sitting still; motion interrupt (MPU6050 WOM) wakes ESP32 from deep sleep",
-        state_duty_cycles={
-            PowerState.ACTIVE_SENSOR: 0.05,
-            PowerState.DEEP_SLEEP: 0.93,
-            PowerState.WAKEUP_TRANSITION: 0.02,
-        }
-    ),
+    )
+    for pid, pdata in _RAW_CONFIG["operating_profiles"].items()
 }
 
 
@@ -139,27 +117,47 @@ class PowerReport:
     average_current_mA: float
     total_energy_mAh: float
     total_energy_mWh: float
-    estimated_battery_life_hours: float
-    estimated_battery_life_days: float
+    estimated_battery_life_hours: Optional[float]
+    estimated_battery_life_days: Optional[float]
     state_breakdown: List[Dict[str, Any]]
+    measurement_boundary: str = DEFAULT_MEASUREMENT_BOUNDARY
+    regulator_efficiency: float = DEFAULT_LDO_EFFICIENCY
     is_simulated: bool = True
     notice: str = "SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
 
 
 class PowerProfiler:
-    """State machine tracker and energy calculation engine."""
+    """State machine tracker and analytical energy calculation engine."""
 
     def __init__(
         self,
         config: Optional[Dict[PowerState, PowerStateConfig]] = None,
-        battery_capacity_mAh: float = 350.0,     # Typical wearable 350mAh 3.7V LiPo
-        usable_capacity_factor: float = 0.85,    # 85% usable (cutoff at 3.3V LDO dropout)
-        voltage_V: float = 3.3
+        battery_capacity_mAh: float = DEFAULT_BATTERY_CAPACITY_MAH,
+        usable_capacity_factor: float = DEFAULT_USABLE_CAPACITY_FACTOR,
+        voltage_V: float = DEFAULT_RAIL_VOLTAGE_V,
+        measurement_boundary: str = DEFAULT_MEASUREMENT_BOUNDARY,
+        regulator_efficiency: float = DEFAULT_LDO_EFFICIENCY
     ):
-        self.config = config or DEFAULT_POWER_CONFIG
+        if not math.isfinite(battery_capacity_mAh) or battery_capacity_mAh <= 0.0:
+            raise ValueError(f"battery_capacity_mAh must be > 0, got {battery_capacity_mAh}")
+        if not math.isfinite(usable_capacity_factor) or usable_capacity_factor <= 0.0 or usable_capacity_factor > 1.0:
+            raise ValueError(f"usable_capacity_factor must be in (0, 1.0], got {usable_capacity_factor}")
+        if not math.isfinite(voltage_V) or voltage_V <= 0.0:
+            raise ValueError(f"voltage_V must be > 0, got {voltage_V}")
+
+        resolved_config = config if config is not None else DEFAULT_POWER_CONFIG
+        for state, cfg in resolved_config.items():
+            if not math.isfinite(cfg.current_mA) or cfg.current_mA < 0.0:
+                raise ValueError(f"Invalid current {cfg.current_mA} mA for state {state}")
+            if not math.isfinite(cfg.voltage_V) or cfg.voltage_V <= 0.0:
+                raise ValueError(f"Invalid voltage {cfg.voltage_V} V for state {state}")
+
+        self.config = resolved_config
         self.battery_capacity_mAh = battery_capacity_mAh
         self.usable_capacity_factor = usable_capacity_factor
         self.voltage_V = voltage_V
+        self.measurement_boundary = measurement_boundary
+        self.regulator_efficiency = regulator_efficiency
 
         self.current_state = PowerState.BLE_CONNECTED_STREAMING
         self.state_durations_sec: Dict[PowerState, float] = {s: 0.0 for s in PowerState}
@@ -181,43 +179,45 @@ class PowerProfiler:
         profile: OperatingProfile,
         duration_hours: float = 24.0
     ) -> PowerReport:
-        """Calculates energy consumption and battery life for a defined profile over fixed hours."""
-        if duration_hours <= 0:
+        """Calculates analytical energy consumption and battery life over a specified duration."""
+        if not math.isfinite(duration_hours) or duration_hours <= 0.0:
             duration_hours = 24.0
 
         usable_capacity = self.battery_capacity_mAh * self.usable_capacity_factor
 
-        # Calculate weighted average current
         avg_current_mA = 0.0
         state_breakdown = []
 
         for state, duty_cycle in profile.state_duty_cycles.items():
             cfg = self.config.get(state, DEFAULT_POWER_CONFIG[state])
+            if not math.isfinite(cfg.current_mA) or cfg.current_mA < 0.0:
+                raise ValueError(f"Negative or invalid current for state {state}: {cfg.current_mA}")
+
             state_hours = duration_hours * duty_cycle
             state_energy_mAh = cfg.current_mA * state_hours
             state_energy_mWh = state_energy_mAh * self.voltage_V
-            weighted_current = cfg.current_mA * duty_cycle
-            avg_current_mA += weighted_current
+            avg_current_mA += cfg.current_mA * duty_cycle
 
             state_breakdown.append({
                 "state": state.value,
-                "duty_cycle_pct": round(duty_cycle * 100.0, 1),
-                "duration_hours": round(state_hours, 2),
+                "duty_cycle_pct": round(duty_cycle * 100.0, 2),
+                "duration_hours": round(state_hours, 4),
                 "current_mA": cfg.current_mA,
-                "energy_mAh": round(state_energy_mAh, 3),
-                "energy_mWh": round(state_energy_mWh, 3),
+                "energy_mAh": round(state_energy_mAh, 4),
+                "energy_mWh": round(state_energy_mWh, 4),
                 "description": cfg.description
             })
 
         total_energy_mAh = avg_current_mA * duration_hours
         total_energy_mWh = total_energy_mAh * self.voltage_V
 
-        if avg_current_mA > 0:
-            battery_life_hours = usable_capacity / avg_current_mA
-            battery_life_days = battery_life_hours / 24.0
+        if avg_current_mA > 0.0:
+            battery_life_hours: Optional[float] = round(usable_capacity / avg_current_mA, 1)
+            battery_life_days: Optional[float] = round((usable_capacity / avg_current_mA) / 24.0, 2)
         else:
-            battery_life_hours = float("inf")
-            battery_life_days = float("inf")
+            # Zero load: avoid JSON-unsafe float("inf")
+            battery_life_hours = None
+            battery_life_days = None
 
         return PowerReport(
             profile_id=profile.profile_id,
@@ -230,11 +230,30 @@ class PowerProfiler:
             average_current_mA=round(avg_current_mA, 2),
             total_energy_mAh=round(total_energy_mAh, 2),
             total_energy_mWh=round(total_energy_mWh, 2),
-            estimated_battery_life_hours=round(battery_life_hours, 1),
-            estimated_battery_life_days=round(battery_life_days, 2),
-            state_breakdown=state_breakdown
+            estimated_battery_life_hours=battery_life_hours,
+            estimated_battery_life_days=battery_life_days,
+            state_breakdown=state_breakdown,
+            measurement_boundary=self.measurement_boundary,
+            regulator_efficiency=self.regulator_efficiency,
         )
 
     def compare_all_profiles(self, duration_hours: float = 24.0) -> List[PowerReport]:
         """Generates comparative reports for all 5 standard operating profiles."""
         return [self.calculate_profile_report(p, duration_hours) for p in STANDARD_PROFILES.values()]
+
+
+def format_power_report_csv(report: PowerReport) -> str:
+    """Formats an analytical PowerReport into deterministic CSV with simulation notice header."""
+    lines = [
+        f"# {report.notice}",
+        f"# profile_id={report.profile_id},boundary={report.measurement_boundary},voltage_V={report.supply_voltage_V},duration_h={report.simulation_duration_hours},avg_mA={report.average_current_mA},total_mAh={report.total_energy_mAh},total_mWh={report.total_energy_mWh},est_life_h={report.estimated_battery_life_hours}",
+        "state,duty_cycle_pct,duration_hours,current_mA,energy_mAh,energy_mWh,description"
+    ]
+    for item in report.state_breakdown:
+        desc = str(item["description"]).replace('"', '""')
+        lines.append(
+            f"{item['state']},{item['duty_cycle_pct']},{item['duration_hours']},"
+            f"{item['current_mA']},{item['energy_mAh']},{item['energy_mWh']},\"{desc}\""
+        )
+    return "\n".join(lines) + "\n"
+

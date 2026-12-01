@@ -599,6 +599,10 @@ class PostureClassifier:
 class BlePayloadCodec:
     """Encodes and decodes 14-byte BLE telemetry and 6-byte device status binary payloads."""
 
+    SERVICE_UUID = "19B10000-E8F2-537E-4F6C-D104768A1214"
+    TELEMETRY_CHAR_UUID = "19B10001-E8F2-537E-4F6C-D104768A1214"
+    STATUS_CHAR_UUID = "19B10002-E8F2-537E-4F6C-D104768A1214"
+
     PROTOCOL_VERSION = 0x01
     TELEMETRY_FORMAT = "<BIhhBBB H"  # 1+4+2+2+1+1+1+2 = 14 bytes
     TELEMETRY_SIZE = struct.calcsize(TELEMETRY_FORMAT)

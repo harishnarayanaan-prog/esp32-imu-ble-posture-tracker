@@ -80,7 +80,7 @@ class BleProtocolAdapter:
     @staticmethod
     def decode_device_status(payload: bytes, source: TelemetrySource = TelemetrySource.BLE_DEVICE) -> DeviceStatusModel:
         """Parses the authentic 6-byte BLE device status packet."""
-        raw = BlePayloadCodec.decode_device_status(payload)
+        raw = BlePayloadCodec.decode_status(payload)
 
         posture_val = raw['current_posture_state']
         try:

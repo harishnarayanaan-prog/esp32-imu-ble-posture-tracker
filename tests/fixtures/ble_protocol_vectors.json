@@ -1,0 +1,242 @@
+{
+  "protocol_spec": {
+    "service_uuid": "19B10000-E8F2-537E-4F6C-D104768A1214",
+    "telemetry_char_uuid": "19B10001-E8F2-537E-4F6C-D104768A1214",
+    "status_char_uuid": "19B10002-E8F2-537E-4F6C-D104768A1214",
+    "telemetry_size_bytes": 14,
+    "status_size_bytes": 6,
+    "expected_version": 1,
+    "endianness": "LITTLE_ENDIAN",
+    "angle_scale_factor": 100.0
+  },
+  "telemetry_valid_vectors": [
+    {
+      "name": "normal_forward_slouch",
+      "description": "Normal valid telemetry packet during stationary forward slouch",
+      "hex": "014e61bc00350724fd0101022a00",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 12345678,
+        "pitch_centi_deg": 1845,
+        "roll_centi_deg": -732,
+        "pitch_deg": 18.45,
+        "roll_deg": -7.32,
+        "posture_state_code": 1,
+        "posture_state": "FORWARD_SLOUCH",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 42
+      }
+    },
+    {
+      "name": "positive_pitch_and_roll",
+      "description": "Positive pitch and positive roll angles in RIGHT_LEAN",
+      "hex": "0150c30000ad1100050301026400",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 50000,
+        "pitch_centi_deg": 4525,
+        "roll_centi_deg": 1280,
+        "pitch_deg": 45.25,
+        "roll_deg": 12.80,
+        "posture_state_code": 3,
+        "posture_state": "RIGHT_LEAN",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 100
+      }
+    },
+    {
+      "name": "negative_pitch_and_roll_high_timestamp",
+      "description": "Negative pitch and roll with uint32 high-bit timestamp",
+      "hex": "01005ed0b209f26cf80201020002",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 3000000000,
+        "pitch_centi_deg": -3575,
+        "roll_centi_deg": -1940,
+        "pitch_deg": -35.75,
+        "roll_deg": -19.40,
+        "posture_state_code": 2,
+        "posture_state": "LEFT_LEAN",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 512
+      }
+    },
+    {
+      "name": "min_signed_int16_angles_and_zero_seq",
+      "description": "Minimum signed 16-bit centidegrees (-327.68 deg) and zero sequence ID",
+      "hex": "0100000000008000800400000000",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 0,
+        "pitch_centi_deg": -32768,
+        "roll_centi_deg": -32768,
+        "pitch_deg": -327.68,
+        "roll_deg": -327.68,
+        "posture_state_code": 4,
+        "posture_state": "UNKNOWN",
+        "sensor_valid": false,
+        "calibration_status_code": 0,
+        "calibration_status": "UNCALIBRATED",
+        "sequence_id": 0
+      }
+    },
+    {
+      "name": "max_signed_int16_angles_and_max_seq",
+      "description": "Maximum signed 16-bit centidegrees (+327.67 deg), max uint32 timestamp, max uint16 sequence_id (65535)",
+      "hex": "01ffffffffff7fff7f000102ffff",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 4294967295,
+        "pitch_centi_deg": 32767,
+        "roll_centi_deg": 32767,
+        "pitch_deg": 327.67,
+        "roll_deg": 327.67,
+        "posture_state_code": 0,
+        "posture_state": "NEUTRAL",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 65535
+      }
+    },
+    {
+      "name": "sequence_high_bit_unsigned_boundary",
+      "description": "Sequence ID 32768 (0x8000) verifying unsigned uint16 decoding",
+      "hex": "01e8030000000000000001020080",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 1000,
+        "pitch_centi_deg": 0,
+        "roll_centi_deg": 0,
+        "pitch_deg": 0.0,
+        "roll_deg": 0.0,
+        "posture_state_code": 0,
+        "posture_state": "NEUTRAL",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 32768
+      }
+    },
+    {
+      "name": "physical_min_orientation_bounds",
+      "description": "Physical orientation lower boundary (-180.00 deg)",
+      "hex": "0164000000b0b9b0b90401020100",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 100,
+        "pitch_centi_deg": -18000,
+        "roll_centi_deg": -18000,
+        "pitch_deg": -180.0,
+        "roll_deg": -180.0,
+        "posture_state_code": 4,
+        "posture_state": "UNKNOWN",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 1
+      }
+    },
+    {
+      "name": "physical_max_orientation_bounds",
+      "description": "Physical orientation upper boundary (+180.00 deg) and seq 65534",
+      "hex": "01c800000050465046000102feff",
+      "expected": {
+        "version": 1,
+        "timestamp_ms": 200,
+        "pitch_centi_deg": 18000,
+        "roll_centi_deg": 18000,
+        "pitch_deg": 180.0,
+        "roll_deg": 180.0,
+        "posture_state_code": 0,
+        "posture_state": "NEUTRAL",
+        "sensor_valid": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "sequence_id": 65534
+      }
+    }
+  ],
+  "status_valid_vectors": [
+    {
+      "name": "valid_ready_connected",
+      "description": "Device ready, calibrated, IMU connected, NEUTRAL posture, BLE client connected",
+      "hex": "010102010001",
+      "expected": {
+        "version": 1,
+        "device_ready": true,
+        "calibration_status_code": 2,
+        "calibration_status": "SUCCESS",
+        "imu_connected": true,
+        "current_posture_state_code": 0,
+        "current_posture_state": "NEUTRAL",
+        "ble_client_connected": true
+      }
+    },
+    {
+      "name": "valid_motion_calibration_fault_disconnected",
+      "description": "Not ready, ERR_MOTION_DETECTED, IMU disconnected, UNKNOWN posture, BLE disconnected",
+      "hex": "010003000400",
+      "expected": {
+        "version": 1,
+        "device_ready": false,
+        "calibration_status_code": 3,
+        "calibration_status": "ERR_MOTION_DETECTED",
+        "imu_connected": false,
+        "current_posture_state_code": 4,
+        "current_posture_state": "UNKNOWN",
+        "ble_client_connected": false
+      }
+    }
+  ],
+  "telemetry_invalid_vectors": [
+    {
+      "name": "short_telemetry_13_bytes",
+      "reason": "Invalid truncated packet length (13 bytes)",
+      "hex": "014e61bc00350724fd0101022a"
+    },
+    {
+      "name": "empty_telemetry",
+      "reason": "Empty telemetry packet (0 bytes)",
+      "hex": ""
+    },
+    {
+      "name": "long_telemetry_15_bytes",
+      "reason": "Invalid oversized packet length (15 bytes)",
+      "hex": "014e61bc00350724fd0101022a00ff"
+    },
+    {
+      "name": "unsupported_version_v2",
+      "reason": "Unsupported protocol version 2",
+      "hex": "024e61bc00350724fd0101022a00"
+    },
+    {
+      "name": "unsupported_version_v0",
+      "reason": "Unsupported protocol version 0",
+      "hex": "004e61bc00350724fd0101022a00"
+    }
+  ],
+  "status_invalid_vectors": [
+    {
+      "name": "short_status_5_bytes",
+      "reason": "Invalid truncated device status packet (5 bytes)",
+      "hex": "0101020100"
+    },
+    {
+      "name": "long_status_7_bytes",
+      "reason": "Invalid oversized device status packet (7 bytes)",
+      "hex": "01010201000100"
+    },
+    {
+      "name": "unsupported_status_version_99",
+      "reason": "Unsupported protocol version 99",
+      "hex": "630102010001"
+    }
+  ]
+}

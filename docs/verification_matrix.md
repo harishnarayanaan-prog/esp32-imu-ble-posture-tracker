@@ -1,0 +1,19 @@
+# Verification Matrix — ESP32 IMU BLE Posture Tracker
+
+| Feature | Implemented | Unit Tested | Integration Tested | Build Verified | Physical Hardware Verified | Evidence | Remaining Limitation |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- | :--- |
+| **MPU6050 Driver & Scaling Math** | Yes | Yes | Yes | Host C++ Partial | No | `firmware/src/imu/imu_driver.cpp`, `tests/test_sensor_validation.py` (5 passed) | `xtensa-esp-elf-g++` blocked on Windows (`WinError 623`); no real I2C bus attached |
+| **Stationary Welford Calibration** | Yes | Yes | Yes | No (ESP32) | No | `firmware/src/calibration/calibration.cpp`, `tests/test_imu_calibration.py` (8 passed) | Verified on synthetic waveforms; real MEMS drift not measured |
+| **Complementary Orientation Filter** | Yes | Yes | Yes | No (ESP32) | No | `firmware/src/orientation/`, `tests/test_orientation_estimator.py` (10 passed) | Unverified on live human torso motion |
+| **Hysteresis & Dwell Posture Classifier** | Yes | Yes | Yes | No (ESP32) | No | `firmware/src/posture/`, `tests/test_posture_classifier.py` (7 passed) | Thresholds are engineering benchmarks, not clinical standards |
+| **Walking Detection & Step Cadence** | Yes | Yes | Yes | No (ESP32) | No | `firmware/src/motion/`, `tests/test_motion_detector.py` (7 passed) | Requires physical walking validation |
+| **Motion-Aware Alerts & Actuators** | Yes | Yes | Yes | No (ESP32) | No | `firmware/src/alert/`, `tests/test_posture_alerts.py` (6), `tests/test_actuator_simulation.py` (3) | Hardware GPIO buzzer/motor unattached; simulated actuator driver only |
+| **13 Deterministic E2E Scenarios** | Yes | Yes | Yes | No (ESP32) | No | `tests/test_end_to_end_scenarios.py` (13 passed), `tests/test_end_to_end_pipeline.py` (3 passed) | Synthetic IMU streams only |
+| **14B/6B BLE Binary Protocol (Python)** | Yes | Yes | Yes | Yes | No | `simulation/imu_pipeline.py`, `dashboard/backend/adapters/ble_adapter.py`, `tests/test_ble_protocol.py` (11 passed w/ shared vectors) | No live GATT radio transmission tested |
+| **14B/6B BLE Struct Layout (C++)** | Yes | Yes | Yes | Yes (MinGW C++17) | No | `firmware/include/types.h`, `firmware/test/test_ble_protocol_vectors.cpp` (Compiled & passed 8+2 vectors via `c++.exe`) | ESP32 cross-compile blocked (`WinError 623`); host x86_64 LE struct layout verified |
+| **14B/6B BLE Decoder (Kotlin)** | Yes | Authored (Not Executed) | No | No (No JDK/SDK) | No | `BleProtocolCodec.kt`, `BleProtocolCodecTest.kt` against `ble_protocol_vectors.json` | Missing JDK 17+, Gradle, and Android SDK on workstation |
+| **FastAPI Backend & WebSocket Stream** | Yes | Yes | Yes | Yes | N/A (Host Service) | `dashboard/backend/`, `tests/test_dashboard_backend.py` (18 passed), live `uvicorn` REST + `/ws/telemetry` probe passed | Simulation-backed data source only (`SIMULATION`) |
+| **React 19 + TS Web Dashboard** | Yes | Static Types (`tsc -b`) | Manual Code Audit | Yes (`vite build`) | N/A (Browser UI) | `dashboard/frontend/src/App.tsx`, `dist/` built cleanly in 22.79s | No automated headless Playwright/Vitest DOM suite |
+| **7-State Analytical Power Profiler** | Yes | Yes | Yes | Yes | No | `simulation/power_profiler.py`, `simulation/power_config.json`, `tests/test_power_profiler.py` (14 passed), CSV/JSON API | Analytical datasheet model only; no PPK2 or multimeter measurements |
+| **Android Mobile Simulation Mode** | Yes | Authored (Not Executed) | No | No (No JDK/SDK) | No | `SimulationClient.kt`, `MainActivity.kt`, `BleLifecycleAndSimulationTest.kt` | Requires Android Studio / Gradle + JDK 17+ to compile & run on emulator/phone |
+| **Android Mobile BLE Device Mode** | Yes | Authored (Mocked Tests Not Executed) | No | No (No JDK/SDK) | No | `BleManager.kt`, `BleLifecycleAndSimulationTest.kt` | No Android build toolchain locally; no physical ESP32 BLE peripheral tested |

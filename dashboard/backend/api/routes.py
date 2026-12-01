@@ -1,6 +1,6 @@
 """REST API endpoints for the wearable posture monitoring dashboard."""
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from typing import List, Dict, Any, Optional
 
 from dashboard.backend.models.telemetry import (
@@ -16,7 +16,7 @@ from dashboard.backend.models.telemetry import (
 )
 from dashboard.backend.services.telemetry_service import telemetry_service
 from dashboard.backend.services.simulation_service import SCENARIOS_DESC
-from simulation.power_profiler import STANDARD_PROFILES
+from simulation.power_profiler import STANDARD_PROFILES, format_power_report_csv
 
 router = APIRouter()
 
@@ -130,6 +130,7 @@ async def get_power_status():
         average_current_mA=report.average_current_mA,
         estimated_battery_life_hours=report.estimated_battery_life_hours,
         battery_capacity_mAh=profiler.battery_capacity_mAh,
+        measurement_boundary=profiler.measurement_boundary,
         is_simulated=True,
         notice="SIMULATED POWER ESTIMATES — NOT PHYSICAL CURRENT MEASUREMENTS"
     )
@@ -170,6 +171,31 @@ async def get_power_report(
     profile = STANDARD_PROFILES[target_id]
     report = profiler.calculate_profile_report(profile, duration_hours=duration_hours)
     return report
+
+
+@router.get("/power/report/csv")
+async def get_power_report_csv(
+    profile_id: Optional[str] = Query(default=None),
+    duration_hours: float = Query(default=24.0, ge=0.1, le=720.0)
+):
+    """Exports detailed analytical energy consumption report as CSV."""
+    profiler = telemetry_service.power_profiler
+    target_id = profile_id or profiler.active_profile_id
+
+    if target_id not in STANDARD_PROFILES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown profile ID '{target_id}'. Available: {list(STANDARD_PROFILES.keys())}"
+        )
+
+    profile = STANDARD_PROFILES[target_id]
+    report = profiler.calculate_profile_report(profile, duration_hours=duration_hours)
+    csv_body = format_power_report_csv(report)
+    return Response(
+        content=csv_body,
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=power_report_{target_id}_{int(duration_hours)}h.csv"}
+    )
 
 
 @router.get("/power/comparison")

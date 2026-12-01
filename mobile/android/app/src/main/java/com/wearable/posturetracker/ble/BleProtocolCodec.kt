@@ -107,6 +107,9 @@ object BleProtocolCodec {
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
         val version = buffer.get().toInt() and 0xFF
+        require(version == BleGattAttributes.EXPECTED_PROTOCOL_VERSION) {
+            "Unsupported telemetry protocol version: $version (expected ${BleGattAttributes.EXPECTED_PROTOCOL_VERSION})"
+        }
         val timestampMs = buffer.int.toLong() and 0xFFFFFFFFL
         val pitchCentiDeg = buffer.short.toInt()
         val rollCentiDeg = buffer.short.toInt()
@@ -139,6 +142,9 @@ object BleProtocolCodec {
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
         val version = buffer.get().toInt() and 0xFF
+        require(version == BleGattAttributes.EXPECTED_PROTOCOL_VERSION) {
+            "Unsupported status protocol version: $version (expected ${BleGattAttributes.EXPECTED_PROTOCOL_VERSION})"
+        }
         val deviceReady = (buffer.get().toInt() and 0xFF) != 0
         val calibCode = buffer.get().toInt() and 0xFF
         val imuConnected = (buffer.get().toInt() and 0xFF) != 0
